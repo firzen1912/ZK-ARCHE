@@ -68,7 +68,9 @@ Guin (GLSVLSI 2023: PUF + zk-SNARK device authentication; 232.7 ms to prove on a
 
 - Hardware: Raspberry Pi 3B+ (`zk-arche-3`), Pi 5 (`zk-arche-5`), a **Seeed XIAO ESP32S3 Plus** (ESP32-S3R8, 8 MB
   PSRAM, 16 MB flash, per Seeed's documentation), this laptop (i7-6770HQ). No Pi 4. A USB power meter isn't confirmed: **energy is reported only if measured**, never estimated.
-- Before Pi timing runs: network cables, the 5 V 2.5 A supply for the Pi 3B+, CPU governor fixed to `performance`.
+- **All devices measured over Wi-Fi (author's decision, December 27): no network cables.** Ping is recorded before
+  every run and reported, and the paper says so. Still needed: the 5 V 2.5 A supply for the Pi 3B+ and the CPU
+  governor fixed to `performance`.
 - Code: Rust, extending `edhoc-ead3/` (lakers 0.8.0 + patch, curve25519-dalek). `rust/` and `c/` in the repository
   stay untouched (legacy). Work goes on branch `smartcomp-2027/edhoc-ead3` (PR #28); nothing merges to `dev` or
   `main` without the author's OK.
@@ -126,6 +128,102 @@ The coordination service serves three kinds of owner-signed objects: device reco
    (revocation list no older than a gateway setting); the role proof against `C` and the policy it sent. Then
    message_4.
 
+### 4.4a As implemented for G1 (implementation decisions; *(builder's call)* unless noted)
+
+Where the code differs from, or pins down, the text above:
+
+- **One gateway per policy.** A policy names a single gateway by `SHA-256(CRED_R)` (full 32 bytes),
+  not a list of CRED_Rs (§4.3 said "gateway CRED_R(s)"). A network with several gateways gets one
+  policy per gateway. Policy size: `131 + 8n` bytes (n roles), so 147 B for 2 roles and 259 B for 16.
+- **EAD_2 label 22** (critical), because 23 is already EAD_3's placeholder. Not registered.
+- **Encodings:** fixed binary layout, not CBOR: `kind || format || fields || Ed25519 signature`,
+  signature over a domain tag plus the exact bytes; strict decoding (see `src/owner.rs`). The owner
+  id is 8 bytes derived from the owner's public key (a label only; every check uses the full key).
+- **At most 16 roles per policy** (`MAX_POLICY_ROLES`), which keeps message_2 at 309 B and
+  message_3 at 1049 B. message_2 then exceeds 255 bytes, so the lakers patch now also covers
+  message_2 (2-byte CBOR length, the KEYSTREAM_2 length in the KDF info, strict parsing, and an
+  error instead of a mis-encoding when message_2 would not fit).
+- **Version store:** keyed by (owner, network). The device records a policy's version as soon as
+  it has checked the policy (after MAC_2, before proving), not when the login succeeds, so a
+  gateway that aborts after seeing a proof can't then fall back to an older policy. Equal versions
+  are accepted (several gateways of one network may share a version; the owner should give them
+  the same role list).
+- **k_min default 2** (`DEFAULT_K_MIN`); the size sweeps and tests set it to 1 to include the
+  1-role case. The paper must state the value used.
+- **Gateways:** device records are verified and checked unexpired when inserted (sync); a record
+  for an enrolled kid is replaced only by a higher version. A revocation list is accepted only with
+  a higher sequence number and an issued-at at most 300 s in the gateway's future. At login, after
+  MAC_3: record unexpired, then (if the gateway sets a maximum age) a fresh enough list must be
+  present, then the kid is not revoked, then the proof. A gateway also refuses to load or send a
+  policy that is expired or names another gateway.
+- **A gateway never met before:** a device configured without CRED_R accepts CRED_R by value in
+  message_2 only when the owner-signed policy names it (checked before MAC_2 is verified under it).
+  Default remains CRED_R by reference, known in advance.
+- **Baseline:** a plain-EDHOC gateway admits devices from an unsigned credential list
+  (`Registry::insert_plain`); plain EDHOC has no owner. The same gateway code with signed records
+  and no policy also runs plain EDHOC.
+- Not done here: the coordination service's fetching (files are passed on the command line),
+  a policy carried with "EAD_3 only" (the E1 row "+ EAD_3 only" can only be obtained from an older
+  commit now).
+
+### 4.4b On-demand re-proof (after login; *(builder's call)* unless noted)
+
+Inspired by Zhong et al.'s on-demand device authentication (author's choice, December 27). After message_4 the
+gateway can, at any time and as often as it likes, ask the admitted device for a **fresh** role proof over the
+established session, with no new handshake. Purpose: notice when the party at the other end of an admitted session
+no longer holds the role secret `(r, b)`, e.g. the session was moved to other hardware after login.
+
+- **Keys.** Both ends call the EDHOC exporter once, after message_4, with label **21** (placeholder, not registered;
+  RFC 9528 §10.1; lakers encodes exporter labels as one byte, so 0..=23; label 0 is only used for the 16-byte test
+  exporter in the reports) and context `"ZK-ARCHE re-proof v1"`, length 64. The first 32 bytes are an HMAC-SHA256 key
+  `k`, the last 32 a secret **binder** `β`. Derived after the login's clock stops, so login timings don't change.
+  HMAC-SHA256 is written over `sha2` (no new dependency). Keys are overwritten with zeros (volatile writes) when the
+  session is dropped; the `zeroize` crate is not a direct dependency, so this is best effort.
+- **Messages** (over the same `Channel`, same 2-byte framing):
+
+  | | Bytes | Content |
+  |---|---|---|
+  | REPROVE_REQ | 73 | `0x01 ‖ counter (u64 BE) ‖ nonce_g (32, random) ‖ HMAC(k, previous fields)` |
+  | REPROVE_RESP | 41 + 64n | `0x02 ‖ counter ‖ proof (64n) ‖ HMAC(k, previous fields ‖ nonce_g)` |
+
+- **Session id of a re-proof:** `sid' = SHA-256(len-prefixed: "ZK-ARCHE re-proof sid v1", sid, β, counter,
+  nonce_g)` with `sid = SHA-256(m1, m2)` the login's. The proof is `role_proof::prove` unchanged, with context
+  `(sid', CRED_I)`, for the **same owner-signed policy the device accepted at login** (kept in the device's session;
+  the gateway cannot send a new set at re-proof time, so the version and `k_min` checks of §4.4 still cover it).
+- **Device:** checks the length, type and tag, then that the counter is **strictly greater** than any it has
+  answered in this session (recorded before proving), then proves. A refused request gets no answer.
+- **Gateway:** counter starts at 1 and increases by one per request; one request is pending at a time (a new
+  request abandons the old one). It checks the response's length and type, the tag (which also covers `nonce_g`),
+  that the counter equals the pending one, then the proof against the device's commitment from its signed record and
+  the policy it sent at login. Any failure: the caller should end the session (the code returns an error; it does
+  not tear the session down itself).
+- **Replays:** an old response fails the tag (its nonce is not the pending one) or the counter check; a response from
+  another session fails the tag (other `k`); even re-tagged by someone holding `k`, a proof made for another
+  `(counter, nonce)`, another session or the login itself fails because `sid'` differs (all tested in
+  `tests/flow.rs`).
+- **API:** `run_initiator_session` / `run_responder_session` return the login report plus a `DeviceSession` /
+  `GatewaySession`; `gateway_reprove(&mut ch, &mut gw)` and `device_answer_reprove(&mut ch, &mut dev, &claim)` run
+  one exchange. `GatewaySession::request` / `check_response` and `DeviceSession::answer` are the same steps without
+  a channel. `run_initiator` / `run_responder` are unchanged. A plain-EDHOC session refuses re-proofs.
+- **Measurements:** `zkead serve|connect --reprove K --reprove-csv FILE` (same K on both ends; one row per re-proof
+  in a separate CSV, so the login CSV's columns are unchanged) and `zkead reprove-bench` (in-process round trip per
+  set size, raw rows).
+
+What it does and does not show, for the paper:
+- It shows that whoever holds this session's keys **also holds `(r, b)` now**. It detects a substitute that has the
+  session keys (or the device's EDHOC key) but not the role secret: tested by answering with another enrollment's
+  secret, which the gateway rejects against the enrolled commitment.
+- It does **not** detect a full clone that copied `(r, b)` too; that needs keys that can't be read out (the
+  ESP32-S3 anti-cloning work, a separate item). It does not hide the counter, nonce or proof length from a passive
+  observer: the re-proof messages are authenticated but **not encrypted** in this prototype (a deployment would carry
+  them inside OSCORE). An observer cannot check a re-proof against public device records, because `sid'` contains
+  the secret binder; that protection is only as durable as EDHOC's key exchange.
+- Role privacy is unchanged (`docs/role-privacy.md`, note on re-proofs): each re-proof is another proof for a set the
+  device already proved membership in, with fresh randomness.
+- Cost: one prove on the device and one verify on the gateway per re-proof, 73 + 41 + 64n bytes, one round trip.
+  The login itself still has no extra round trip (anti-goal in §2); a re-proof is an optional exchange after it,
+  at the gateway's initiative.
+
 ### 4.5 Device side on the ESP32-S3
 
 The device runs the EDHOC initiator, owner-signature verification and the prover, over Wi-Fi to a gateway on a Pi or
@@ -154,8 +252,8 @@ Every configuration: same build flags, warm-up, shuffled order, raw per-run rows
 
 ## 6. Left to the builder
 
-- Encodings of records, policies and the revocation list (signature over exact bytes; CBOR or a fixed layout).
-- The EAD label for EAD_2 (placeholder like 23; lakers supports labels 0–23 only).
+- Encodings of records, policies and the revocation list (signature over exact bytes; CBOR or a fixed layout). *Done: fixed layout, §4.4a.*
+- The EAD label for EAD_2 (placeholder like 23; lakers supports labels 0–23 only). *Done: 22, §4.4a.*
 - How gateways fetch from the coordination service (a static HTTP directory is enough).
 - Which BBS/KVAC libraries, and how to make the compared statement fair; if none is usable, say so in the paper.
 - How to measure RAM and code size on the ESP32-S3.
@@ -167,4 +265,4 @@ Every configuration: same build flags, warm-up, shuffled order, raw per-run rows
   difference is structural: no secret at the verifier, and the EDHOC integration. Read it before January 3.
 - The Rust toolchain for the ESP32-S3 (Xtensa) may cost days; the C fallback exists for that reason.
 - lakers' buffers were enlarged for long EAD_3 items; on the ESP32-S3 the 2-kB buffers and stack use must fit.
-- Owner-signed policies in EAD_2 add bytes to message_2 (about 8 bytes per role plus a 64-byte signature, to be measured).
+- Owner-signed policies in EAD_2 add bytes to message_2 (about 8 bytes per role plus a 64-byte signature, to be measured). *Measured: EAD_2 is 142 B for 1 role to 263 B for 16; `zkead sizes`.*

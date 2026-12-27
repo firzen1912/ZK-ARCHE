@@ -120,7 +120,7 @@ pub const CBOR_MAJOR_MAP: u8 = 0xA0;
 pub const MAX_INFO_LEN: usize = 2 + SHA256_DIGEST_LEN + // 32-byte digest as bstr
 				            1 + MAX_KDF_LABEL_LEN +     // label <24 bytes as tstr
 						    3 + MAX_KDF_CONTEXT_LEN +   // ZK-EAD3 PATCH: context as bstr with up to a 3-byte header
-						    1; // length as u8
+						    3; // ZK-EAD3 PATCH: length as uint, up to a 3-byte encoding
 
 pub const KCCS_LABEL: u8 = 14;
 #[deprecated(note = "Typo for KCCS_LABEL")]
@@ -733,10 +733,17 @@ mod helpers {
         info_len = if length < 24 {
             info[info_len] = length as u8;
             info_len + 1
-        } else {
+        } else if length <= 255 {
             info[info_len] = CBOR_UINT_1BYTE;
             info[info_len + 1] = length as u8;
             info_len + 2
+        } else {
+            // ZK-EAD3 PATCH: 0.8.0 wrote `length as u8`, which wraps for a KEYSTREAM_2 over 255
+            // bytes (a long EAD_2). uint with a 2-byte argument (0x19).
+            assert!(length <= u16::MAX as usize);
+            info[info_len] = CBOR_UINT_1BYTE + 1;
+            info[info_len + 1..info_len + 3].copy_from_slice(&(length as u16).to_be_bytes());
+            info_len + 3
         };
 
         (info, info_len)
@@ -869,11 +876,20 @@ mod edhoc_parser {
         // FIXME decode negative integers as well
         let mut ciphertext_2: BufferCiphertext2 = BufferCiphertext2::new();
 
-        let mut decoder = CBORDecoder::new(rcvd_message_2.as_slice());
-
         // message_2 consists of 1 bstr element; this element in turn contains the concatenation of g_y and ciphertext_2
-        let decoded = decoder.bytes()?;
-        if decoder.finished() {
+        // ZK-EAD3 PATCH: 0.8.0's CBOR decoder reads only 1-byte lengths, so a message_2 over 255
+        // bytes could not be parsed. Shortest headers only (deterministic CBOR), exact length.
+        let m2 = rcvd_message_2.as_slice();
+        let (decoded_len, hdr) = match m2 {
+            [b @ 0x40..=0x57, ..] => (usize::from(b & 0x1f), 1),
+            [0x58, n, ..] if *n >= 24 => (usize::from(*n), 2),
+            [0x59, a, b, ..] if u16::from_be_bytes([*a, *b]) >= 256 => {
+                (usize::from(u16::from_be_bytes([*a, *b])), 3)
+            }
+            _ => return Err(EDHOCError::ParsingError),
+        };
+        if hdr + decoded_len == m2.len() {
+            let decoded = &m2[hdr..];
             if let Some(key) = decoded.get(0..P256_ELEM_LEN) {
                 let mut g_y: BytesP256ElemLen = [0x00; P256_ELEM_LEN];
                 g_y.copy_from_slice(key);
@@ -1281,5 +1297,27 @@ mod test_cbor_decoder {
 
         assert_eq!(input, decoder.any_as_encoded().unwrap());
         assert!(decoder.finished())
+    }
+}
+
+// ZK-EAD3 PATCH: the KDF info encodes the output length as a CBOR uint, also above 255.
+#[cfg(test)]
+mod test_encode_info_length {
+    use super::*;
+
+    #[test]
+    fn test_encode_info_length_forms() {
+        let context: BytesMaxContextBuffer = [0x00; MAX_KDF_CONTEXT_LEN];
+        for (length, tail) in [
+            (16usize, &[0x10u8][..]),
+            (24, &[0x18, 24][..]),
+            (255, &[0x18, 0xff][..]),
+            (256, &[0x19, 0x01, 0x00][..]),
+            (300, &[0x19, 0x01, 0x2c][..]),
+        ] {
+            let (info, info_len) = encode_info(0, &context, 0, length);
+            assert_eq!(&info[..2], &[0x00, 0x40]); // label 0, empty bstr context
+            assert_eq!(&info[2..info_len], tail);
+        }
     }
 }

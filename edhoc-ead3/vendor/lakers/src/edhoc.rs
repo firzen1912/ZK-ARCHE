@@ -135,6 +135,10 @@ pub fn r_prepare_message_2(
 
     ct.fill_with_slice(ciphertext_2.as_slice()).unwrap(); // TODO(hax): same as just above.
 
+    // ZK-EAD3 PATCH: refuse, rather than mis-encode, a message_2 larger than the buffers.
+    if 3 + P256_ELEM_LEN + ct.len > MAX_MESSAGE_SIZE_LEN {
+        return Err(EDHOCError::EadTooLongError);
+    }
     let message_2 = encode_message_2(&state.g_y, &ct);
 
     Ok((
@@ -589,13 +593,23 @@ fn encode_message_1(
 fn encode_message_2(g_y: &BytesP256ElemLen, ciphertext_2: &BufferCiphertext2) -> BufferMessage2 {
     let mut output: BufferMessage2 = BufferMessage2::new();
 
-    output.content[0] = CBOR_BYTE_STRING;
-    output.content[1] = P256_ELEM_LEN as u8 + ciphertext_2.len as u8;
-    output.content[2..2 + P256_ELEM_LEN].copy_from_slice(&g_y[..]);
-    output.content[2 + P256_ELEM_LEN..2 + P256_ELEM_LEN + ciphertext_2.len]
-        .copy_from_slice(ciphertext_2.as_slice());
+    // ZK-EAD3 PATCH: 0.8.0 wrote `P256_ELEM_LEN as u8 + ciphertext_2.len as u8`, which wraps
+    // silently once G_Y || CIPHERTEXT_2 exceeds 255 bytes. Shortest CBOR header, 1 or 2 bytes.
+    let bstr_len = P256_ELEM_LEN + ciphertext_2.len;
+    let hdr = if bstr_len <= 255 {
+        output.content[0] = CBOR_BYTE_STRING;
+        output.content[1] = bstr_len as u8;
+        2
+    } else {
+        assert!(bstr_len <= u16::MAX as usize && 3 + bstr_len <= MAX_MESSAGE_SIZE_LEN);
+        output.content[0] = CBOR_BYTE_STRING + 1; // 0x59: bstr, 2-byte length
+        output.content[1..3].copy_from_slice(&(bstr_len as u16).to_be_bytes());
+        3
+    };
+    output.content[hdr..hdr + P256_ELEM_LEN].copy_from_slice(&g_y[..]);
+    output.content[hdr + P256_ELEM_LEN..hdr + bstr_len].copy_from_slice(ciphertext_2.as_slice());
 
-    output.len = 2 + P256_ELEM_LEN + ciphertext_2.len;
+    output.len = hdr + bstr_len;
     output
 }
 
@@ -1436,6 +1450,36 @@ mod tests {
         let message_2 = encode_message_2(&G_Y_TV, &ciphertext_2_tv);
 
         assert_eq!(message_2, BufferMessage2::from_hex(MESSAGE_2_TV));
+    }
+
+    // ZK-EAD3 PATCH: message_2 over 255 bytes, and strict length headers.
+    #[test]
+    fn test_message_2_long_and_strict_lengths() {
+        let tv = BufferMessage2::from_hex(MESSAGE_2_TV); // 0x58 0x2b || G_Y || CIPHERTEXT_2
+        // the same bstr with a non-minimal 2-byte length is refused
+        let mut long_hdr = BufferMessage2::new_from_slice(&[0x59, 0x00, 0x2b]).unwrap();
+        long_hdr.extend_from_slice(&tv.as_slice()[2..]).unwrap();
+        assert_eq!(parse_message_2(&long_hdr).unwrap_err(), EDHOCError::ParsingError);
+        // a trailing byte, or a missing one, is refused
+        let mut trailing = tv.clone();
+        trailing.extend_from_slice(&[0]).unwrap();
+        assert_eq!(parse_message_2(&trailing).unwrap_err(), EDHOCError::ParsingError);
+        let short = BufferMessage2::new_from_slice(&tv.as_slice()[..tv.len - 1]).unwrap();
+        assert_eq!(parse_message_2(&short).unwrap_err(), EDHOCError::ParsingError);
+
+        if MAX_MESSAGE_SIZE_LEN < 3 + P256_ELEM_LEN + 300 {
+            return; // needs the large-buffer features
+        }
+        let mut ct = BufferCiphertext2::new();
+        for i in 0..300 {
+            ct.push(i as u8).unwrap();
+        }
+        let m2 = encode_message_2(&G_Y_TV, &ct);
+        assert_eq!(&m2.as_slice()[..3], &[0x59, 0x01, 0x4c]); // 332 = 32 + 300
+        assert_eq!(m2.len, 3 + 332);
+        let (g_y, ct2) = parse_message_2(&m2).unwrap();
+        assert_eq!(g_y, G_Y_TV);
+        assert_eq!(ct2, ct);
     }
 
     #[test]

@@ -1,3 +1,7 @@
 # Upstream lakers bytes are kept exactly as published.
 vendor/** -whitespace
 *.patch -whitespace
+# Upstream esp-idf-sys copy (one line removed, see esp32/rust/esp-idf-sys-0.39.0-no-flock-check.patch)
+esp32/**/patches/** -whitespace
+# ProVerif tool output, saved verbatim
+formal/results/** -whitespace

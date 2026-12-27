@@ -184,6 +184,20 @@ binding to TH_3, up to hash collisions; it is not literally the same value. Sepa
 MAC_3, which only the holder of the device's EDHOC key can produce, and the gateway checks the
 proof only after MAC_3 verifies.
 
+**Re-proofs after login (design §4.4b).** A re-proof is the same prover with context
+$(\mathsf{sid}', \mathsf{CRED\_I})$, where
+$\mathsf{sid}' = \mathrm{SHA\text{-}256}(\text{dst}, \mathsf{sid}, \beta, \text{counter}, \text{nonce}_g)$
+and $\beta$ is a secret value from the EDHOC exporter, for the policy $R_j$ accepted at login.
+*Privacy:* the theorem already lets the adversary choose every session context, so it covers
+re-proofs unchanged: each one is a fresh proof for a set the role is already known to be in, and
+it adds no admission leakage (the set is the same). *Binding:* in the random-oracle model a proof
+for one $\mathsf{sid}'$ is useless for another, so a re-proof can't be replayed across counters,
+nonces or sessions, and the login proof (bound to $\mathsf{sid}$, which differs from every
+$\mathsf{sid}'$ unless SHA-256 collides) is not a re-proof. Re-proof messages are authenticated
+with an HMAC key from the exporter but not encrypted; because $\mathsf{sid}'$ contains $\beta$,
+an observer can't test a re-proof against the public device records to learn which device sent
+it, but that protection rests on EDHOC's key exchange and is not durable.
+
 ## 5. To do before the paper
 
 - [ ] Author and advisor check §2 line by line.

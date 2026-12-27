@@ -15,6 +15,9 @@ sha2 = "0.10"
 subtle = "2.5"
 rand = "0.8"
 hex = "0.4"
+# Same p256 as lakers-crypto-rustcrypto (no new download): validates peer ephemeral keys before lakers uses them.
+p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "rand_core", "zeroize", "fast"] }
 
 [dev-dependencies]
 hexlit = "0.5"
