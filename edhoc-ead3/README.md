@@ -20,9 +20,11 @@ This folder doesn't change them; it reuses only v2's second generator `H` (same 
 
 ### Claimed, and the evidence still owed
 
-1. **Role privacy that doesn't depend on a hardness assumption**: `C` is perfectly hiding and the OR proof
-   is perfectly witness-indistinguishable, so a recorded login is distributed identically for every
-   allowed role, even for an attacker who later breaks EDHOC's key exchange. *Owed: a written proof.*
+1. **Role privacy that doesn't depend on a hardness assumption** ("everlasting privacy"): `C` is
+   perfectly hiding and the OR proof is perfectly witness-indistinguishable, so a recorded login is
+   distributed identically for every allowed role, even for an attacker who later breaks EDHOC's
+   key exchange. *Draft written argument: [docs/role-privacy.md](docs/role-privacy.md), not yet
+   checked by a person; its Lemma 2 bijection is also run on the real prover by a test.*
 2. **Soundness** only against a classical prover (discrete logarithms). A quantum attacker could
    forge live logins; recorded ones still keep the role.
 3. Not hidden: which device it is (the gateway looks it up by kid), and anything later behaviour reveals.
@@ -46,7 +48,7 @@ with the large buffers. Licence: `vendor/LICENSE-lakers.md` (BSD-3-Clause).
 ## Use
 
 ```sh
-cargo test --release                 # 20 tests: proof and full EDHOC runs
+cargo test --release                 # 21 tests: proof, its privacy bijection, full EDHOC runs
 target/release/zkead sizes           # message sizes from real handshakes
 target/release/zkead bench           # prove/verify times, raw rows
 scripts/run_local.sh 1000            # all of the above + loopback TCP, saved with machine details

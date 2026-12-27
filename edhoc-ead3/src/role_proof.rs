@@ -128,7 +128,11 @@ pub fn random_scalar<R: RngCore + CryptoRng>(rng: &mut R) -> Scalar {
 }
 
 pub fn commit(role: u64, blind: &Scalar) -> RistrettoPoint {
-    G * Scalar::from(role) + h_generator() * blind
+    commit_with(&h_generator(), role, blind)
+}
+
+fn commit_with(h: &RistrettoPoint, role: u64, blind: &Scalar) -> RistrettoPoint {
+    G * Scalar::from(role) + h * blind
 }
 
 /// Draws a fresh, independent blind and commits to `role`.
@@ -144,9 +148,10 @@ pub fn enroll<R: RngCore + CryptoRng>(rng: &mut R, role: u64) -> (RoleSecret, Ri
 
 /// Session identifier both EDHOC peers can compute from the wire: `SHA-256(dst, m1, m2)`.
 ///
-/// Given CRED_R, (message_1, message_2) determines TH_3 and vice versa (message_2 carries G_Y and
-/// CIPHERTEXT_2, which decrypts under keys fixed by G_X and G_Y), so binding to it is equivalent
-/// to binding to TH_3, without changing the EDHOC library's API.
+/// Given CRED_R, (message_1, message_2) determines TH_3 (message_2 carries G_Y and CIPHERTEXT_2,
+/// which decrypts under the session's keys). Sessions with different TH_3 therefore get
+/// different ids unless SHA-256 collides, so binding to it separates sessions at least as well
+/// as binding to TH_3, without changing the EDHOC library's API. See docs/role-privacy.md §4.
 pub fn session_id(message_1: &[u8], message_2: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     for part in [DST_SID, message_1, message_2] {
@@ -210,7 +215,22 @@ pub fn prove<R: RngCore + CryptoRng>(
     commitment: &RistrettoPoint,
     ctx: &ProofContext<'_>,
 ) -> Result<Vec<u8>, ProofError> {
-    if commit(secret.role, &secret.blind) != *commitment
+    prove_with(&h_generator(), rng, policy, secret, commitment, ctx)
+}
+
+/// The prover, for any second generator `h`. Randomness is drawn in a fixed order: `w`, then
+/// `(c_sim, s_sim)` for every branch, the true one included (its pair is discarded). The
+/// witness-indistinguishability test relies on this order.
+fn prove_with<R: RngCore + CryptoRng>(
+    h: &RistrettoPoint,
+    rng: &mut R,
+    policy: &RolePolicy,
+    secret: &RoleSecret,
+    commitment: &RistrettoPoint,
+    ctx: &ProofContext<'_>,
+) -> Result<Vec<u8>, ProofError> {
+    let h = *h;
+    if commit_with(&h, secret.role, &secret.blind) != *commitment
         || *commitment == RistrettoPoint::identity()
     {
         return Err(ProofError::BadCommitment);
@@ -218,7 +238,6 @@ pub fn prove<R: RngCore + CryptoRng>(
     if !policy.roles().contains(&secret.role) {
         return Err(ProofError::RoleNotInPolicy);
     }
-    let h = h_generator();
     let n = policy.len();
     let is_true: Vec<subtle::Choice> = policy
         .roles()
@@ -272,6 +291,17 @@ pub fn verify(
     ctx: &ProofContext<'_>,
     proof: &[u8],
 ) -> Result<(), ProofError> {
+    verify_with(&h_generator(), policy, commitment, ctx, proof)
+}
+
+fn verify_with(
+    h: &RistrettoPoint,
+    policy: &RolePolicy,
+    commitment: &RistrettoPoint,
+    ctx: &ProofContext<'_>,
+    proof: &[u8],
+) -> Result<(), ProofError> {
+    let h = *h;
     if *commitment == RistrettoPoint::identity() {
         return Err(ProofError::BadCommitment);
     }
@@ -289,7 +319,6 @@ pub fn verify(
         .map(read_scalar)
         .collect::<Result<_, _>>()?;
 
-    let h = h_generator();
     let y = branch_targets(commitment, policy);
     let a: Vec<RistrettoPoint> = (0..n)
         .map(|i| RistrettoPoint::vartime_multiscalar_mul([s[i], -c[i]], [h, y[i]]))
@@ -300,5 +329,117 @@ pub fn verify(
         Ok(())
     } else {
         Err(ProofError::Invalid)
+    }
+}
+
+#[cfg(test)]
+mod witness_indistinguishability {
+    //! Runs the bijection in docs/role-privacy.md (Lemma 2) on the real prover code.
+    //! With a generator `H = t*G` whose logarithm `t` is known, one commitment opens to every
+    //! role. A proof made with role k is then re-explained as one made with role k': the
+    //! randomness that role k' would have needed is computed (the inverse map), and the prover,
+    //! run with role k' on exactly that randomness, must output the same bytes. Since the map
+    //! is a bijection for every witness, uniform randomness gives the same output distribution
+    //! whatever role is held. This checks the construction; it is not itself the proof.
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// Hands the prover chosen scalars: 64 bytes whose wide reduction is exactly that scalar.
+    struct Script(VecDeque<Scalar>);
+    impl RngCore for Script {
+        fn next_u32(&mut self) -> u32 {
+            unimplemented!()
+        }
+        fn next_u64(&mut self) -> u64 {
+            unimplemented!()
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            assert_eq!(dest.len(), 64, "the prover draws scalars only");
+            let x = self.0.pop_front().expect("script exhausted");
+            dest[..32].copy_from_slice(x.as_bytes());
+            dest[32..].fill(0);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+    impl CryptoRng for Script {}
+
+    fn rnd() -> Scalar {
+        random_scalar(&mut rand::rngs::OsRng)
+    }
+
+    fn split(proof: &[u8], n: usize) -> (Vec<Scalar>, Vec<Scalar>) {
+        let sc = |b: &[u8]| read_scalar(b).unwrap();
+        let (c, s) = proof.split_at(n * SCALAR_LEN);
+        (
+            c.chunks(SCALAR_LEN).map(sc).collect(),
+            s.chunks(SCALAR_LEN).map(sc).collect(),
+        )
+    }
+
+    #[test]
+    fn every_role_explains_every_proof_identically() {
+        let policy = RolePolicy::new(vec![10, 20, 30, 40, 50]).unwrap();
+        let roles = policy.roles().to_vec();
+        let n = roles.len();
+        let sid = [3u8; 32];
+        let ctx = ProofContext {
+            session_id: &sid,
+            device_cred: b"cred",
+        };
+        for trial in 0..20 {
+            let t = rnd();
+            let h = G * t;
+            let k = trial % n;
+            let b = rnd();
+            let c_pt = commit_with(&h, roles[k], &b);
+
+            let mut script: VecDeque<Scalar> = (0..1 + 2 * n).map(|_| rnd()).collect();
+            let proof = prove_with(
+                &h,
+                &mut Script(script.clone()),
+                &policy,
+                &RoleSecret {
+                    role: roles[k],
+                    blind: b,
+                },
+                &c_pt,
+                &ctx,
+            )
+            .unwrap();
+            assert_eq!(verify_with(&h, &policy, &c_pt, &ctx, &proof), Ok(()));
+            let (c, s) = split(&proof, n);
+
+            for k2 in 0..n {
+                // The other opening of the same commitment: C = r_k2*G + b2*H.
+                let b2 = b + (Scalar::from(roles[k]) - Scalar::from(roles[k2])) * t.invert();
+                assert_eq!(commit_with(&h, roles[k2], &b2), c_pt);
+                // Inverse map: w2 = s_k2 - c_k2*b2; simulated pairs are the proof's own.
+                script.clear();
+                script.push_back(s[k2] - c[k2] * b2);
+                for i in 0..n {
+                    if i == k2 {
+                        script.extend([rnd(), rnd()]); // drawn and discarded by the prover
+                    } else {
+                        script.extend([c[i], s[i]]);
+                    }
+                }
+                let again = prove_with(
+                    &h,
+                    &mut Script(script.clone()),
+                    &policy,
+                    &RoleSecret {
+                        role: roles[k2],
+                        blind: b2,
+                    },
+                    &c_pt,
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(again, proof, "trial {trial}: role index {k} vs {k2}");
+            }
+        }
     }
 }
