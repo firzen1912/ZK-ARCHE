@@ -1,0 +1,30 @@
+[package]
+name = "zk-ead3"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Prototype: ZK-ARCHE zero-knowledge role proof carried in EDHOC EAD_3"
+publish = false
+
+[dependencies]
+lakers = { version = "0.8", default-features = false }
+lakers-shared = { version = "0.8", features = ["zk_ead3_large"] }
+lakers-crypto-rustcrypto = "0.8"
+curve25519-dalek = { version = "4.1", features = ["digest"] }
+sha2 = "0.10"
+subtle = "2.5"
+rand = "0.8"
+hex = "0.4"
+
+[dev-dependencies]
+hexlit = "0.5"
+
+[patch.crates-io]
+# lakers 0.8.0 with the length fixes in lakers-0.8.0-zk-ead3.patch (see README.md).
+lakers = { path = "vendor/lakers" }
+lakers-shared = { path = "vendor/lakers-shared" }
+
+[profile.release]
+debug = false
+lto = "thin"
+codegen-units = 1

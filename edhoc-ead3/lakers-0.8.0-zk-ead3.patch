@@ -1,0 +1,136 @@
+diff -ru /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-0.8.0/src/edhoc.rs lakers/src/edhoc.rs
+--- /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-0.8.0/src/edhoc.rs	2006-07-23 18:21:28.000000000 -0700
++++ lakers/src/edhoc.rs	2026-12-27 00:14:09.296762911 -0800
+@@ -809,11 +809,16 @@
+     if bytestring_length < 24 {
+         output.content[0] = CBOR_MAJOR_BYTE_STRING | (bytestring_length) as u8;
+         prefix_length = 1;
+-    } else {
+-        // FIXME: Assumes we don't exceed 256 bytes which is the current buffer size
++    } else if bytestring_length <= 255 {
+         output.content[0] = CBOR_MAJOR_BYTE_STRING | 24;
+         output.content[1] = bytestring_length as _;
+         prefix_length = 2;
++    } else {
++        // ZK-EAD3 PATCH: 0.8.0 assumed < 256 bytes and silently truncated the length.
++        assert!(bytestring_length <= u16::MAX as usize);
++        output.content[0] = CBOR_MAJOR_BYTE_STRING | 25;
++        output.content[1..3].copy_from_slice(&(bytestring_length as u16).to_be_bytes());
++        prefix_length = 3;
+     };
+     output.len = prefix_length + bytestring_length;
+     // FIXME: Make the function fallible, especially with the prospect of algorithm agility
+@@ -842,14 +847,28 @@
+     // decode message_3
+     let bytestring_length: usize;
+     let prefix_length;
+-    // FIXME: Reuse CBOR decoder
+-    if (0..=23).contains(&(message_3.content[0] ^ CBOR_MAJOR_BYTE_STRING)) {
+-        bytestring_length = (message_3.content[0] ^ CBOR_MAJOR_BYTE_STRING).into();
+-        prefix_length = 1;
+-    } else {
+-        // FIXME: Assumes we don't exceed 256 bytes which is the current buffer size
+-        bytestring_length = message_3.content[1].into();
+-        prefix_length = 2;
++    // ZK-EAD3 PATCH: 0.8.0 read any non-short header as a 1-byte length and did not check bounds.
++    match message_3.content[0] {
++        b @ 0x40..=0x57 => {
++            bytestring_length = (b ^ CBOR_MAJOR_BYTE_STRING).into();
++            prefix_length = 1;
++        }
++        // Preferred (shortest) encoding only, as RFC 9528 requires deterministic CBOR.
++        0x58 if message_3.content[1] >= 24 => {
++            bytestring_length = message_3.content[1].into();
++            prefix_length = 2;
++        }
++        0x59 if u16::from_be_bytes([message_3.content[1], message_3.content[2]]) >= 256 => {
++            bytestring_length =
++                u16::from_be_bytes([message_3.content[1], message_3.content[2]]).into();
++            prefix_length = 3;
++        }
++        _ => return Err(EDHOCError::ParsingError),
++    }
++    if prefix_length + bytestring_length != message_3.len
++        || bytestring_length > MAX_MESSAGE_SIZE_LEN
++    {
++        return Err(EDHOCError::ParsingError);
+     }
+ 
+     let mut ciphertext_3: BufferCiphertext3 = BufferCiphertext3::new();
+diff -ru '--exclude=.cargo_vcs_info.json' /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-shared-0.8.0/Cargo.toml lakers-shared/Cargo.toml
+--- /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-shared-0.8.0/Cargo.toml	1969-12-31 16:00:01.000000000 -0800
++++ lakers-shared/Cargo.toml	2026-12-27 00:03:39.060962894 -0800
+@@ -86,6 +86,10 @@
+ max_kdf_content_len_448 = []
+ max_kdf_content_len_512 = []
+ max_message_size_len_1024 = []
++max_message_size_len_2048 = []
++max_kdf_content_len_2048 = []
++max_buffer_len_2048 = []
++zk_ead3_large = ["max_message_size_len_2048", "max_kdf_content_len_2048", "max_buffer_len_2048", "max_connid_encoded_len_24"]
+ max_message_size_len_256 = []
+ max_message_size_len_320 = []
+ max_message_size_len_384 = []
+diff -ru '--exclude=.cargo_vcs_info.json' /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-shared-0.8.0/src/lib.rs lakers-shared/src/lib.rs
+--- /tmp/claude-1000/s/785656411012/scratchpad/lk/dl/lakers-shared-0.8.0/src/lib.rs	2006-07-23 18:21:28.000000000 -0700
++++ lakers-shared/src/lib.rs	2026-12-27 00:14:09.296762911 -0800
+@@ -33,7 +33,10 @@
+ mod python_bindings;
+ 
+ // When changing this, beware that it is re-implemented in cbindgen.toml
+-pub const MAX_MESSAGE_SIZE_LEN: usize = if cfg!(feature = "max_message_size_len_1024") {
++pub const MAX_MESSAGE_SIZE_LEN: usize = if cfg!(feature = "max_message_size_len_2048") {
++    // ZK-EAD3 PATCH: room for a large EAD_3 item
++    2048
++} else if cfg!(feature = "max_message_size_len_1024") {
+     1024
+ } else if cfg!(feature = "max_message_size_len_512") {
+     512
+@@ -67,7 +70,11 @@
+ // maximum supported length of connection identifier for R
+ //
+ // When changing this, beware that it is re-implemented in cbindgen.toml
+-pub const MAX_KDF_CONTEXT_LEN: usize = if cfg!(feature = "max_kdf_content_len_1024") {
++pub const MAX_KDF_CONTEXT_LEN: usize = if cfg!(feature = "max_kdf_content_len_2048") {
++    // ZK-EAD3 PATCH: context_3 holds ID_CRED_I, TH_3, CRED_I (<= 192 B) and EAD_3, and EAD_3 can
++    // be as long as a 2048-byte message_3 allows; sized so no received message can overflow it.
++    2048 + 512
++} else if cfg!(feature = "max_kdf_content_len_1024") {
+     1024
+ } else if cfg!(feature = "max_kdf_content_len_512") {
+     512
+@@ -83,7 +90,10 @@
+ pub const MAX_KDF_LABEL_LEN: usize = 15; // for "KEYSTREAM_2"
+ 
+ // When changing this, beware that it is re-implemented in cbindgen.toml
+-pub const MAX_BUFFER_LEN: usize = if cfg!(feature = "max_buffer_len_1024") {
++pub const MAX_BUFFER_LEN: usize = if cfg!(feature = "max_buffer_len_2048") {
++    // ZK-EAD3 PATCH: TH_4 input is TH_3, PLAINTEXT_3 (< 2048 B) and CRED_I (<= 192 B)
++    2048 + 512
++} else if cfg!(feature = "max_buffer_len_1024") {
+     1024
+ } else if cfg!(feature = "max_buffer_len_512") {
+     512
+@@ -109,7 +119,7 @@
+ pub const CBOR_MAJOR_MAP: u8 = 0xA0;
+ pub const MAX_INFO_LEN: usize = 2 + SHA256_DIGEST_LEN + // 32-byte digest as bstr
+ 				            1 + MAX_KDF_LABEL_LEN +     // label <24 bytes as tstr
+-						    1 + MAX_KDF_CONTEXT_LEN +   // context <24 bytes as bstr
++						    3 + MAX_KDF_CONTEXT_LEN +   // ZK-EAD3 PATCH: context as bstr with up to a 3-byte header
+ 						    1; // length as u8
+ 
+ pub const KCCS_LABEL: u8 = 14;
+@@ -706,6 +716,13 @@
+             info[1] = context_len as u8 | CBOR_MAJOR_BYTE_STRING;
+             info[2..2 + context_len].copy_from_slice(&context[..context_len]);
+             2 + context_len
++        } else if context_len > 255 {
++            // ZK-EAD3 PATCH: 0.8.0 wrote `context_len as u8` here, which wraps for long contexts.
++            assert!(context_len <= u16::MAX as usize);
++            info[1] = CBOR_BYTE_STRING + 1; // 0x59: bstr, 2-byte length
++            info[2..4].copy_from_slice(&(context_len as u16).to_be_bytes());
++            info[4..4 + context_len].copy_from_slice(&context[..context_len]);
++            4 + context_len
+         } else {
+             info[1] = CBOR_BYTE_STRING;
+             info[2] = context_len as u8;

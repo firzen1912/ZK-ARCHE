@@ -2,10 +2,12 @@
 
 ZK-ARCHE is a privacy-preserving authentication, authorization, and secure-association research framework for heterogeneous IoT and edge systems. The project is converging on a **Common Contract Architecture**: the least-capable conformant peer and a higher-capability peer should be able to mutually authenticate under the same mandatory security floor without requiring a CA, cloud identity provider, central registry lookup, gateway approval, DNS, Internet connectivity, blockchain, or other always-online external infrastructure.
 
-The repository contains two active implementation lanes:
+The repository contains two **legacy** implementation lanes, kept as they are for reference and reproducibility (no new features):
 
-- **Rust** — reference implementation, canonical deterministic vectors, higher-level validation, fuzzing, and formal-model integration.
-- **C11/libsodium** — independent constrained-device implementation used to prove that the protocol contract can remain portable and byte/decision compatible on smaller systems.
+- **Rust** (`rust/`) — reference implementation, canonical deterministic vectors, higher-level validation, fuzzing, and formal-model integration.
+- **C11/libsodium** (`c/`) — independent constrained-device implementation used to prove that the protocol contract can remain portable and byte/decision compatible on smaller systems.
+
+New work is in **`edhoc-ead3/`**: ZK-ARCHE's zero-knowledge role proof carried inside standard EDHOC (RFC 9528) in the EAD_3 field. It is a research prototype for the SMARTCOMP 2027 paper and does not change `rust/` or `c/`. See [edhoc-ead3/README.md](edhoc-ead3/README.md).
 
 ZK-ARCHE is **not production-ready and not an IETF standard**. Security, formal-analysis, constrained-target, interoperability, and release claims remain evidence-gated.
 
@@ -62,8 +64,9 @@ This is an engineering doctrine, not a claim that ZK-ARCHE replaces those protoc
 ZK-ARCHE/
 ├── README.md                  # Project overview and current implementation snapshot
 ├── ROADMAP.md                 # Short roadmap entry point
-├── rust/                      # Rust reference implementation + canonical vectors
-├── c/                         # C constrained-device implementation
+├── edhoc-ead3/                # Role proof in EDHOC EAD_3 (SMARTCOMP 2027 prototype)
+├── rust/                      # Legacy: Rust reference implementation + canonical vectors
+├── c/                         # Legacy: C constrained-device implementation
 ├── spec/                      # Draft normative protocol/specification package
 ├── docs/
 │   ├── README.md              # Documentation index and ownership map
