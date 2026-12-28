@@ -21,12 +21,7 @@ if ! REPO_HEAD="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null)"; then
 fi
 REPO_SHORT="${REPO_HEAD:0:12}"
 
-if ! PROVERIF_HELP="$(proverif -help 2>&1)"; then
-  echo "formal qualification: UNAVAILABLE (cannot query ProVerif help/version banner)" >&2
-  exit 125
-fi
-PROVERIF_VERSION="$(printf '%s\n' "$PROVERIF_HELP" | sed -n '1p')"
-if [ -z "$PROVERIF_VERSION" ]; then
+if ! PROVERIF_VERSION="$(proverif -help 2>&1 | head -n 1)" || [ -z "$PROVERIF_VERSION" ]; then
   echo "formal qualification: UNAVAILABLE (cannot resolve ProVerif version)" >&2
   exit 125
 fi
@@ -142,6 +137,16 @@ run_model \
   "lineage-replace-commit" \
   "$ROOT/rust/models/proverif/zk_arche_lineage_replace_commit_draft.pv" \
   6
+
+run_model \
+  "association-admission" \
+  "$ROOT/rust/models/proverif/zk_arche_association_admission_draft.pv" \
+  19
+
+run_model \
+  "retained-authority" \
+  "$ROOT/rust/models/proverif/zk_arche_retained_authority_draft.pv" \
+  11
 
 echo
 echo "formal evidence manifest: $MANIFEST"

@@ -15,170 +15,105 @@ docs/research/
     └── ...
 ```
 
-Related sibling control layers are deliberately outside the daily automation write scope:
-
-```text
-docs/findings/   # weekly repository-grounded conclusions/reproductions/reviews
-docs/requests/   # weekly explicit human-authorized work and acceptance conditions
-```
+Related sibling control layers are deliberately outside the daily automation write scope: `docs/findings/` owns human-reviewed conclusions and `docs/requests/` owns explicit human-authorized work. Roadmaps, ADRs, `spec/`, implementation/tests, assurance evidence, technical debt, and release governance retain their existing authority.
 
 A dated report should be created only after research for that date has actually been performed. Do not pre-create empty future reports.
 
-## Documentation ownership boundary
+## Research and promotion boundary
 
-ZK-ARCHE uses four distinct layers so research does not turn into an autonomous work queue:
+Research should prioritize developments that materially affect ZK-ARCHE architecture, security, privacy, interoperability, constrained-device feasibility, or specification maturity. Prefer primary and authoritative sources: IETF RFCs/drafts, NIST, peer-reviewed security/cryptography venues, official project repositories, formal-methods projects, and original hardware/library documentation. Secondary sources are discovery aids; material claims should be traced to primary evidence.
 
-| Layer | Owns | Does not own |
-|---|---|---|
-| `docs/research/` | external evidence, hypotheses, source provenance, unresolved research questions | implementation commitments or maturity claims |
-| `docs/findings/` | consolidated repository-grounded conclusions, reproduced/measured/review outcomes | human work authorization or long-term sequencing |
-| `docs/requests/` | explicit requested work, acceptance criteria, execution status/control | durable architecture ownership or evidence-free completion claims |
-| `docs/technical-debt/` | durable reproducible gaps and clearing evidence | weekly task planning |
+Future daily reports follow [`daily/README.md`](daily/README.md) and the recurring workflow in [`PIPELINE.md`](PIPELINE.md). Each material finding records source provenance, verified claim, exact owner, repository anchor, engineering idea, evidence maturity, limitations, resource/trust/privacy impact, Rust/C/vector compatibility, required next evidence, disposition, and roadmap-impact record. Source-supported facts, repository facts, and ZK-ARCHE inference remain explicit.
 
-`docs/roadmaps/`, `docs/adr/`, `spec/`, implementation/tests, assurance evidence, and release governance retain their existing authority.
+Research does not directly become a protocol requirement or engineering request. Promotion flows through human-reviewed findings/requests and then, when explicitly accepted, roadmaps/ADRs/specification/implementation/assurance/release governance. [`backlog.md`](backlog.md) is a research-execution queue, not a roadmap or implementation queue.
 
-## Research scope
-
-Research should prioritize developments that can materially affect ZK-ARCHE architecture, security, privacy, interoperability, constrained-device feasibility, or specification maturity, including:
-
-- privacy-preserving authentication and authorization;
-- zero-knowledge and Sigma/Schnorr-style proofs suitable for constrained systems;
-- anonymous/selective-disclosure credentials and unlinkable authorization;
-- EDHOC, OSCORE, CoAP, TLS 1.3/mTLS, DTLS 1.3, and secure-channel binding;
-- IoT onboarding, commissioning, enrollment, rekey, revocation, and lifecycle security;
-- replay resistance, anti-amplification, retry cookies, resumption, and denial-of-service controls;
-- transcript binding, downgrade/UKS/reflection resistance, and protocol state-machine design;
-- deterministic vectors, differential testing, parser fuzzing, and interoperability methodology;
-- formal verification and symbolic analysis with tools such as ProVerif, Tamarin, and SAPIC+ when useful;
-- embedded cryptography, constant-time behavior, RNG/DRBG design, secure storage, and side-channel considerations;
-- Rust and C cryptographic implementation practices;
-- STM32/ESP32-class footprint and performance constraints;
-- post-quantum/hybrid cryptography only as explicitly measured optional research unless promoted by review;
-- data-sovereignty, policy-bound release, auditability, and privacy-preserving data access;
-- P2P zero-trust authentication, scoped trust evidence, delegation, and revocation.
-
-## Source discipline
-
-Prefer primary and authoritative sources:
-
-- IETF RFCs, Internet-Drafts, working-group material, and reference implementations;
-- NIST publications, standards, and cryptographic guidance;
-- peer-reviewed IEEE/ACM/USENIX/NDSS/CRYPTO/EUROCRYPT and related publications;
-- arXiv or ePrint preprints when clearly labeled as pre-review/preprint evidence;
-- official project, university-lab, standards-body, vendor, or government material;
-- source repositories, releases, commits, issues, benchmarks, and test suites for relevant implementations;
-- original hardware/MCU and cryptographic-library documentation.
-
-A repository issue, benchmark screenshot, blog post, or single implementation behavior is an engineering signal, not proof of a general protocol property unless independently verified.
-
-## Daily finding contract
-
-Future daily reports follow [`daily/README.md`](daily/README.md). Each material finding should record:
-
-1. stable per-report ID and novelty class (`new`, `corroborates`, `refines`, `contradicts`, `supersedes`);
-2. source, publication/release date, source type, and primary link;
-3. verified source-supported claim;
-4. exact existing owner when one exists (`R-*`, `TD-*`, phase/spec section, or `none`);
-5. concrete repository fact or implementation/spec/test anchor;
-6. protocol/security/privacy problem addressed;
-7. strongest distinct engineering idea;
-8. evidence maturity: `concept`, `formal`, `software`, `constrained-hardware`, `deployed`, or `externally-reviewed`;
-9. assumptions, limitations, uncertainty, and reproduction caveats;
-10. likely wire/RAM/CPU/flash/dependency/trust-model implications where relevant;
-11. compatibility or migration implications for Rust/C and existing vectors;
-12. required next evidence and recommended disposition;
-13. whether it is a candidate for later weekly findings consolidation.
-
-Separate **source-supported facts**, **repository facts**, and **ZK-ARCHE inference** explicitly.
-
-## Promotion boundary
-
-Research does not directly become a protocol requirement or engineering request.
-
-Use this progression:
-
-```text
-external source / research idea
-        ↓
-docs/research/daily/YYYY-MM-DD.md
-        ↓
-docs/research/backlog.md
-        ↓  human-reviewed consolidation when repo implication is concrete
-docs/findings/week-of-*-findings.md
-        ↓  explicit human intent / authorized work
-docs/requests/week-of-*-request.md
-        ↓  long-term sequencing or decision required?
-docs/roadmaps/ and/or docs/adr/
-        ↓  normative behavior approved?
-spec change + versioned vectors/tests
-        ↓
-Rust/C implementation and validation
-        ↓
-docs/assurance/ + retained evidence
-        ↓
-docs/release/
-```
-
-A finding may stop at any stage. Rejection, deferral, research-only classification, or an explicit evidence gap are valid outcomes.
-
-Each daily report may include advisory promotion metadata:
-
-```yaml
-roadmap_impact:
-  candidate_phase: null
-  recommendation: investigate | reproduce | benchmark | prototype | promote | defer | reject | research-only
-  evidence_maturity: concept | formal | software | constrained-hardware | deployed | externally-reviewed
-  protocol_impact: none | compatible | extension | versioned-breaking-change
-  required_next_evidence: null
-  roadmap_action: none
-  promotion_requirement: explicit human review
-```
-
-A research report must not claim that a weekly request, roadmap item, ADR, spec requirement, debt status, or maturity gate changed unless that separate artifact was deliberately updated through the appropriate process.
-
-## Research backlog
-
-[`backlog.md`](backlog.md) tracks unresolved research questions and promising leads. The backlog is not a roadmap or weekly request queue. Its entries can be closed as rejected or deferred without implementation.
-
-When evidence becomes actionable, first consolidate the repository implication in weekly findings where useful; then promote work only through explicit human request/review and link the appropriate roadmap phase or ADR rather than copying research prose into normative documents.
-
-## Automated daily pipeline
-
-The recurring research workflow is governed by [`PIPELINE.md`](PIPELINE.md).
-
-The automation operates on the `dev` branch under a strict least-write-access rule:
-
-- it may read the entire repository, including current weekly findings/requests, to understand code, specification, roadmap, assurance, technical-debt, and current human intent;
-- everything outside `docs/research/**` is read-only context;
-- it may write only `docs/research/**`;
-- it must never write to `main`;
-- it must not create/update `docs/findings/**` or `docs/requests/**`;
-- each completed daily run may create at most one commit and one `dev` ref update;
-- findings that imply code, spec, roadmap, ADR, CI, release, findings, request, or assurance changes are recorded as recommendations/hand-off candidates rather than applied automatically.
-
-The report, index update, and any justified backlog update must be assembled into the same atomic commit. The automation must verify after writing that no path outside `docs/research/**` changed.
-
-## Daily-report quality direction
-
-The historical 2026-08-15 through 2026-08-25 reports remain valid provenance. Future reports should be more delta-oriented:
-
-- state repository change once rather than repeating unchanged context;
-- distinguish new evidence from corroboration/refinement;
-- map findings to exact R-/TD-/spec/phase owners;
-- synthesize sources that support one engineering conclusion;
-- include an actionability matrix and explicit claim/no-change boundary;
-- identify weekly finding candidates without autonomously creating them.
+The daily pipeline may read the full `dev` repository but may write only `docs/research/**`; it must never write `main`, findings, requests, roadmaps, ADRs, specs, implementation, assurance, debt, CI, issues, PRs, or releases. Each completed run may create at most one commit and one `dev` ref update.
 
 ## Index
 
 | Date | Report | Focus | Promotion status |
 |---|---|---|---|
+| 2026-11-26 | [Daily research](daily/2026-11-26.md) | Exact-head replay-continuity dispatcher/query finite diagnostic: 1,110 traces, trusted-rollback omission and branch-only repair sensitivity; ProVerif temporal state guidance | R-009/R-004 P0 reproduce refined; no model, wire, code, CI or assurance promotion |
+| 2026-11-25 | [Daily research](daily/2026-11-25.md) | IACR AutoBench-CT abstract and detector ground-truth controls; exact-head C deterministic proof length comment contradiction, partial-output and secret-lifetime boundary | R-007 P0 reproduce refined; no wire, code, CI, dependency or assurance promotion |
+| 2026-11-24 | [Daily research](daily/2026-11-24.md) | RFC9496 / libsodium / dalek proof-group zero and identity arithmetic; exact-head C/Rust source mapping and host libsodium 1.0.18 primitive canaries | R-007 P0 reproduce refined; no wire, suite, code, CI or assurance promotion |
+| 2026-11-23 | [Daily research](daily/2026-11-23.md) | NIST Nov20 CMVP SP800-90C D.T/D.U source-vs-module entropy, single-consumption and failure states; D.S conditional RFC10024 PQ/T hybrid TLS combiner, IESG constrained-PQ Informational approval | R-005 benchmark/R-010 reproduce/R-003 benchmark evidence refined; no native suite, TLS/PQ, FIPS, wire, workflow, code or assurance promotion |
+| 2026-11-22 | [Daily research](daily/2026-11-22.md) | Tamarin 1.12 last()-restriction induction guard versus Oct28 merged #915; disabled missing-action warning and open superseding #926, with semantic canary/version gates | R-004 P0 reproduce refined; no proof, protocol, Tamarin adoption, CI or assurance promotion |
+| 2026-11-21 | [Daily research](daily/2026-11-21.md) | Individual Nov20 early TLS attestation G1/G2/G3 key-phase relay formal-model warning; IETF127 SPICE SD-CWT holder unprotected sd_aead and independent interop/canonical-CBOR comparator | R-006 research-only/R-002 researching evidence refined; R-015 cross-reference, no attestation/COSE/credential/wire/CI/assurance promotion |
+| 2026-11-20 | [Daily research](daily/2026-11-20.md) | Newly published RFC 10021 Group OSCORE + RFC 10020 CoAP group: authenticated sender vs intended recipient; invalid replay-window recovery; missed group-rekey stale-member reconciliation | R-009/R-008/R-012 reproduce evidence refined; R-015/R-005 cross-reference; no wire, profile, Group Manager, CI, code or assurance promotion |
+| 2026-11-19 | [Daily research](daily/2026-11-19.md) | Exact-Rust/C CDS-OR invalid-role/list bound asymmetry; PQUIP WG -12 seed-only vs expanded-key import/custody; optional ML-DSA signing tail and physical benchmark budget | R-007 reproduce, R-005/R-003 benchmark evidence refined; no suite, wire, code, CI, claims or assurance promotion |
+| 2026-11-18 | [Daily research](daily/2026-11-18.md) | SSH strict-KEX -03 protected-state frontier; WIMSE message content/nonce/audience binding -00; JOSE WG JWP/JPA -15 single-use vs BBS offline credential economics | R-009/R-008 reproduce and R-002 researching evidence refined; R-011/R-012/R-015 cross-ref; no wire, code, CI, trust, privacy or assurance promotion |
+| 2026-11-17 | [Daily research](daily/2026-11-17.md) | CFRG BBS per-verifier pseudonym scope; RATS signed clockless epoch-marker freshness vs local grant/replay; CFRG-adopted ML-KEM authentication-method and 2,048-byte draft profile budget | R-015/R-012 reproduce and R-003 benchmark evidence refined; R-002/R-005 cross-ref, no BBS/PQ/Bell/wire/CI/claim promotion |
+| 2026-11-16 | [Daily research](daily/2026-11-16.md) | 2026-11-15 LAKE-PSK -11 identity-hint note; multi-candidate/2-byte resumption handle collisions; two-party confirmation/retirement and conditional PCS vs active KCI | R-015/R-013/R-009 reproduce evidence refined; R-014 cross-ref, no PSK/wire/CI/claim promotion |
+| 2026-11-15 | [Daily research](daily/2026-11-15.md) | RFC 9266 channel-level tls-exporter vs custom per-AUTH exporter uniqueness; RFC 9846 current TLS baseline and verified EID 9040 legacy-version/early-exporter qualification | R-010 reproduce evidence refined; R-011 cross-ref; no protocol, CI, TLS/PKI or assurance promotion |
+| 2026-11-14 | [Daily research](daily/2026-11-14.md) | Tamarin SAPIC #938 public-channel alias leak and #944 typed process-macro binder capture; November 8/12 patch ancestry and local semantic canaries | R-004 reproduce evidence refined; no wire, CI, formal-proof or assurance promotion |
+| 2026-11-13 | [Daily research](daily/2026-11-13.md) | ACME PoP -01 immutable per-order key/PoP/identifier separation; ANIMA cBRSKI -32 clockless nonce-vs-expiry voucher and fail-closed trust-anchor rollover; suite-specific CCM_8 failed-authentication bound comparator | R-008/R-009 reproduce evidence refined, R-005/R-013 cross-ref; no protocol, CI, profile or assurance promotion |
+| 2026-11-12 | [Daily research](daily/2026-11-12.md) | LAKE RA-EDHOC -07 session-bound signed attestation vs completed exporter; RATS verifier/authorization split, early EAD privacy and cached-result no-clock freshness | R-015 reproduce / R-006 research-only refined, no mandatory attestation, wire, CI, privacy or assurance promotion |
+| 2026-11-11 | [Daily research](daily/2026-11-11.md) | ACE WG -09 group-audience anchor/key binding and typed rights-update predecessor continuity; Tamarin SAPIC #931/#941/#942 nonmonotonic state-optimization canaries | reproduce; R-013/R-004 evidence refined, R-012 cross-reference; no protocol, CI or assurance promotion |
+| 2026-11-10 | [Daily research](daily/2026-11-10.md) | RFC 9770 final ACE TRL comparator: bounded diff/cursor wrap and lost-history recovery; valid-token noncanonical-wrapper hash mismatch; revoked-token hash retention vs ZK-ARCHE lineage tombstone semantics | reproduce; R-013 and R-012 evidence refined, no code or security-claim promotion |
+| 2026-11-09 | [Daily research](daily/2026-11-09.md) | LAKE additional messages -00: single-use AEAD nonce, identical ciphertext retry, deferred completion; ACE WG EST-oscore -12: renewal without fresh AKE, subject PoP and private-key/RNG custody | reproduce; R-009/R-008 evidence refined, R-005/R-010/R-013 cross-references; no wire, dependency or readiness promotion |
+| 2026-11-08 | [Daily research](daily/2026-11-08.md) | KEYTRANS -11/-06 forked key-history, lost consistency state and offline freshness; JOSE WG modular BBS/JWP -00 serialization/holder-binding gaps | reproduce/investigate; R-013 and R-002 evidence refined, R-012/R-015 cross-references; no wire, trust, privacy or profile promotion |
+| 2026-11-07 | [Daily research](daily/2026-11-07.md) | 2026-11-02 KUDOS -15 old/new context, no-FS storage, replay/retention and TLS Extended Key Update -14 generation-aware exporter/PSK/PHA boundaries | reproduce; R-009 and R-010 evidence refined, R-012 cross-reference; no protocol, crypto or readiness promotion |
+| 2026-11-06 | [Daily research](daily/2026-11-06.md) | CFRG Fiat–Shamir/Sigma -04 update and exact-current Rust/C CDS-OR witness-index operation asymmetry; paired valid/adversarial vector gate | reproduce; R-007 evidence refined, R-015 cross-reference only; no crypto/privacy promotion |
+| 2026-11-05 | [Daily research](daily/2026-11-05.md) | Tamarin proof-serialization false-verdict fix #914 versus still-open diff-mode missing-inline-restriction #892; exact-tool dual canary and ancestry gate | reproduce; R-004 evidence refined, R-015 cross-reference only; no assurance promotion |
+| 2026-11-04 | [Daily research](daily/2026-11-04.md) | LAKE GREASE -04 and IAB greasing -02 default-unknown/negative-selection conformance; independent AUTH-v3 critical-hash conflict check; LAKE PQ suites -02 method compatibility comparator | reproduce; R-011 evidence refined, R-003 cross-reference only; no protocol promotion |
+| 2026-11-03 | [Daily research](daily/2026-11-03.md) | IOTOPS 2026-11-02 IoT DNS privacy/availability guidance and EuroS&P 2026 DNS-frame-observability evidence; two-stage DNS-versus-same-peer linkability test with mandatory DNS-silent baseline | reproduce; R-015 observer evidence refined, no privacy promotion |
+| 2026-11-02 | [Daily research](daily/2026-11-02.md) | Tamarin 2026-10-28 proof-serialization/replay fix and 2026-10-06 diff JSON tool-version gate; non-vacuous local formal evidence still required | reproduce; R-004 evidence contract refined; no assurance promotion |
+| 2026-11-01 | [Daily research](daily/2026-11-01.md) | HPKE WG -06 current revision, replay/export non-goals and DTLS/CoAP retry source/proxy/resource budget comparators | prototype; R-014 evidence contract refined, explicit review required |
+| 2026-10-31 | [Daily research](daily/2026-10-31.md) | IANA exporter-label allocation gap and Rust/C TLS provider API/phase/context/handshake qualification, with independent digest reproduction | reproduce; R-010 evidence contract refined; explicit human review required |
+| 2026-10-30 | [Daily research](daily/2026-10-30.md) | October ACE/LAKE credential-bound authorization invalidation and cross-source credential/hash transcript authority; local Rust/C lifecycle and constrained cost comparators | reproduce/benchmark; R-008/R-001 evidence contracts refined; explicit human review required |
+| 2026-10-29 | [Daily research](daily/2026-10-29.md) | Matter multi-authority shared-device authorization noninterference and pinned postcommit fail-safe test: four-cut enrollment/alias/nonce persistence oracle | reproduce; R-013 evidence contract refined; explicit human review required |
+| 2026-10-28 | [Daily research](daily/2026-10-28.md) | W3C 2026 Bitstring Status List v1.1: real-population index-linkability, expanded 16 KiB/8 MiB resource floor, and TTL versus authenticated revocation freshness | reproduce; R-012 evidence contract refined; explicit human review required |
+| 2026-10-27 | [Daily research](daily/2026-10-27.md) | multi-key AEAD q/v ledger, conservative sender-count estimation and durable forward-secrecy/rekey crash cuts | reproduce; R-009 evidence contract refined; explicit review required |
+| 2026-10-26 | [Daily research](daily/2026-10-26.md) | CFRG Sigma/Fiat–Shamir -03 composition boundary: CDS OR not specified; transcript instance/codec binding and hidden-role execution evidence | reproduce; R-007 evidence contract refined; independent cryptographic review required |
+| 2026-10-25 | [Daily research](daily/2026-10-25.md) | independently reproduced AUTH-v3 critical-extension canonical-hash contradiction and critical-only selected-set semantics | reproduce; R-011 evidence contract refined; normative resolution requires explicit human review |
+| 2026-10-24 | [Daily research](daily/2026-10-24.md) | non-vacuous same-association temporal authority invalidation and DATA effect-frontier closure | reproduce; R-004 evidence contract refined; human review required |
+| 2026-10-23 | [Daily research](daily/2026-10-23.md) | cold-start first-flight fingerprints and observer-vantage-correct privacy measurement | reproduce; R-015 evidence contract refined; explicit review required |
+| 2026-10-19 | [Daily research](daily/2026-10-19.md) | AUTH-v3/TLS exporter pre-binding checkpoint, context-digest vs live exporter output, multi-instance and exporter phase/generation boundary | reproduce; R-010 evidence contract refined; explicit review required |
+| 2026-10-18 | [Daily research](daily/2026-10-18.md) | issuer-scoped identity collisions, canonical alias attribution, provisional/committed enrollment barrier, no-clock freshness | reproduce; R-013 refined and R-008 cross-linked; explicit review required |
+| 2026-10-13 | [Daily research](daily/2026-10-13.md) | scoped verified-Dalek proof inheritance and safe-Rust source-to-spec refinement vs CDS OR-proof soundness and hidden-witness noninterference | reproduce; R-007 evidence contract refined; explicit review required |
+| 2026-10-11 | [Daily research](daily/2026-10-11.md) | ESP32-S3 entropy readiness vs RNG API success; fallible Rust/C/STM32 fault handling and cloned DRBG continuity | benchmark; R-005 evidence contract refined; explicit review required |
+| 2026-10-10 | [Daily research](daily/2026-10-10.md) | cross-transport identifier-rotation composition and encrypted binary-activity linkability; R-015 joint-observer reproduction metrics and no-premature-unlinkability boundary | reproduce; R-015 evidence contract refined; explicit review required |
+| 2026-10-07 | [Daily research](daily/2026-10-07.md) | fresh HPKE WG baseline for encrypted lookup hints; source validation before unauthenticated HPKE decapsulation; exact one-shot HPKE vs interactive VOPRF wire/authority boundary | prototype; R-014 evidence contract refined; explicit review required |
+| 2026-10-06 | [Daily research](daily/2026-10-06.md) | direction-specific P2P authorization and bidirectional grant ownership; no-clock enrollment freshness and target-authority key/commitment pinning | reproduce; R-008 evidence contract refined; explicit review required |
+| 2026-10-05 | [Daily research](daily/2026-10-05.md) | extension-point GREASE eligibility and non-special-case unknown handling; known-invalid vs unknown-ignorable decision parity; generic-unknown and bounded legal-variability coverage | reproduce; R-011 evidence contract refined; explicit review required |
+| 2026-10-04 | [Daily research](daily/2026-10-04.md) | revocation-view provenance and bounded currentness; status-currentness vs credential/authorization validity; batched status privacy/resource tradeoff | reproduce; R-012 evidence contract refined; explicit review required |
+| 2026-10-03 | [Daily research](daily/2026-10-03.md) | credential/reference non-authority and multi-path consistency; provisional trust staging for authorized learning; cross-authority identifier namespace and same-object continuity | reproduce; R-013 evidence contract reconciled/refined; explicit review required |
+| 2026-09-30 | [Daily research](daily/2026-09-30.md) | canonical formal-model source and Tamarin→ProVerif translation boundary; per-property translation guarantees; local exact-head formal evidence without dev hosted Actions | reproduce; R-004 evidence contract refined; explicit review required |
+| 2026-09-29 | [Daily research](daily/2026-09-29.md) | resumption-chain origin lifetime; traffic-key update vs fresh key exchange/authority generations; regular-vs-early exporter and 0-RTT channel-binding boundary | reproduce; R-009/R-010 evidence contracts refined; explicit review required |
+| 2026-09-28 | [Daily research](daily/2026-09-28.md) | BBS/JWP credential privacy boundary: transaction freshness + audience/holder binding; anonymity-set leakage from credential layout/algorithm/device-binding diversity; exact BBS core size and standards-maturity gates | reproduce / researching; R-015 and R-002 evidence contracts refined; explicit review required |
+| 2026-09-27 | [Daily research](daily/2026-09-27.md) | fresh LAKE post-quantum suite compatibility; protocol-level PQ claim boundary; concrete ML-KEM/ML-DSA/X-Wing wire and fragmentation budget | benchmark; R-003 evidence contract refined; explicit review required |
+| 2026-09-26 | [Daily research](daily/2026-09-26.md) | immutable profile identity vs per-session state; support advertisement vs authoritative selection; ordered/unordered negotiation semantics and exporter-parameter ownership | benchmark; R-001 evidence contract refined; explicit review required |
+| 2026-09-25 | [Daily research](daily/2026-09-25.md) | compiler/target-aware side-channel qualification for the CDS role proof: libsodium hardening evidence, exact Dalek/subtle scope, artifact-level leakage provenance | reproduce; R-007 evidence contract refined; explicit review required |
+| 2026-09-24 | [Daily research](daily/2026-09-24.md) | constrained entropy/RNG lifecycle and health: ESP32-S3 readiness transitions, STM32 seed/fault handling, Rust/C backend provenance and fail-closed operation atomicity | benchmark / reproduce; explicit review required |
+| 2026-09-23 | [Daily research](daily/2026-09-23.md) | pre-auth return-routability before state/HPKE/lookup/proof work; independent amplification/state/CPU budgets; HPKE-vs-VOPRF observer/privacy and DoS-cost boundary | prototype / benchmark; explicit review required |
+| 2026-09-22 | [Daily research](daily/2026-09-22.md) | sender/channel binding vs authorization/revocation currentness; measured revocation-convergence budget; bounded disconnected authority lifetime | reproduce / benchmark; explicit review required |
+| 2026-09-21 | [Daily research](daily/2026-09-21.md) | non-authoritative/non-unique credential selectors; exact proof-bound TrustRecord attribution; constrained trust-mutation capability and storage bounds | reproduce; explicit review required |
+| 2026-09-20 | [Daily research](daily/2026-09-20.md) | privacy-handle rotation as lifecycle/replay state; migration prepare/activate boundary; identifier anti-reuse persistence and constrained storage cost | reproduce / benchmark; explicit review required |
+| 2026-09-19 | [Daily research](daily/2026-09-19.md) | formal-toolchain trust boundary: SAPIC state-translation semantics; Tamarin privacy/equivalence patch-level qualification; replayable formal-proof artifacts | reproduce; explicit review required |
+| 2026-09-18 | [Daily research](daily/2026-09-18.md) | CDS OR-proof witness-index side-channel schedule; canonical unique role-set semantics; Rust/C malformed scalar/point validation parity and Fiat–Shamir proof-context separation | reproduce; explicit review required |
+| 2026-09-17 | [Daily research](daily/2026-09-17.md) | exporter context vs exporter-generation currentness; bounded previous-generation processability vs authorization authority; adapter-local epoch semantics | reproduce; explicit review required |
+| 2026-09-16 | [Daily research](daily/2026-09-16.md) | bounded delegation attenuation/key continuity; descendant revocation and audit-vs-authority separation; offline stale-revocation bounds | reproduce / benchmark; explicit review required |
+| 2026-09-15 | [Daily research](daily/2026-09-15.md) | downgrade-resistant negotiation: selected-tuple vs preference/offer integrity; forged retry-hint policy isolation; authenticated same-conversation fallback evidence | reproduce / benchmark; explicit review required |
+| 2026-09-14 | [Daily research](daily/2026-09-14.md) | semantic association vs rotatable wire-visible session handles; path validation without identity promotion; full-AUTH fallback as fresh authentication/privacy context | reproduce / prototype; explicit review required |
+| 2026-09-13 | [Daily research](daily/2026-09-13.md) | stateful formal modeling of authorized trust mutation; verify-then-commit constrained trust replacement; internal-vs-external error/privacy separation | reproduce; explicit review required |
+| 2026-09-12 | [Daily research](daily/2026-09-12.md) | replay-continuity detector vs response evidence; key-generation transition isolation; fresh AUTH/rebinding non-substitution for stale authorization/revocation authority | reproduce; explicit review required |
+| 2026-09-11 | [Daily research](daily/2026-09-11.md) | fresh channel rebinding during resumption; resumption-credential lineage vs new traffic-key epoch; cumulative full-AUTH/resumption-lineage lifetime | reproduce; explicit review required |
+| 2026-09-10 | [Daily research](daily/2026-09-10.md) | dedicated per-AUTH TLS exporter binding vs RFC 9266 fixed channel binding; exporter-secret generation/currentness separation for long-lived connections | reproduce; explicit review required |
+| 2026-09-09 | [Daily research](daily/2026-09-09.md) | terminal AUTH consume-before-verify state-deletion DoS on spoofable transports; forgery-resistance-normalized terminal disposition | reproduce; explicit review required |
+| 2026-09-08 | [Daily research](daily/2026-09-08.md) | AUTH-v3 critical-extension semantic processing vs ID recognition; canonical singleton/order-independent occurrence boundary and versioning rule | reproduce; explicit review required |
+| 2026-09-07 | [Daily research](daily/2026-09-07.md) | DATA audit claim boundary: local hash-chain integrity vs durable rollback resistance/external consistency; privacy-minimized audit/transparency evidence | reproduce / investigate; explicit review required |
+| 2026-09-06 | [Daily research](daily/2026-09-06.md) | association-scoped resumption privacy epochs, authorization/channel-authority non-substitution and observable-failure separation, optional attested-key PoP binding | reproduce / research-only; explicit review required |
+| 2026-09-05 | [Daily research](daily/2026-09-05.md) | AEAD key-usage continuity semantics: directional q/v budgets and message-length bound, conservative monotonic sender-use estimation, exact-attempt ENROLL authorization binding | reproduce / benchmark; explicit review required |
+| 2026-09-04 | [Daily research](daily/2026-09-04.md) | IESG-approved TLS/DTLS IoT profile: constrained resource ceilings, resumption/0-RTT separation, application/service-context binding, target hardware evidence boundary | benchmark / reproduce / investigate; explicit review required |
+| 2026-09-03 | [Daily research](daily/2026-09-03.md) | generation-bound delegation as an ordered key-continuous attenuating chain; exact descendant revocation; one-successor bounded continuation/replacement | reproduce; explicit review required |
+| 2026-09-02 | [Daily research](daily/2026-09-02.md) | exact ENROLL attempt-context freshness, nonce-vs-expiry separation, enrollment→association→DATA authority non-implication, optional assisted-enrollment boundary | reproduce / investigate; explicit review required |
+| 2026-09-01 | [Daily research](daily/2026-09-01.md) | exporter-generation/channel-binding lifecycle, authentication-domain binding semantics, resumption recovery interaction, optional attestation freshness separation | reproduce / research-only; explicit review required |
 | 2026-08-31 | [Daily research](daily/2026-08-31.md) | target storage-service semantics for lineage durability/freshness: PSA/TF-M replay protection, ESP32-S3 NVS/eFuse boundaries, STM32H5 EPOCH anti-rollback mapping | benchmark / investigate; explicit review required |
 | 2026-08-30 | [Daily research](daily/2026-08-30.md) | distributed LINEAGE_REPLACE convergence/key-confirmation boundary, rollback-freshness anchor for stable persisted lineage state | reproduce / investigate; explicit review required |
 | 2026-08-29 | [Daily research](daily/2026-08-29.md) | non-redundant UKS/misbinding identity attribution, dynamic-corruption and compositional formal-analysis boundaries | reproduce / investigate; explicit review required |
 | 2026-08-28 | [Daily research](daily/2026-08-28.md) | hostile-count parser resource bounds, authorization authority namespace, authenticated fresh replay-epoch recovery | reproduce; explicit review required |
 | 2026-08-27 | [Daily research](daily/2026-08-27.md) | immutable profile-ID semantics, deterministic unknown fixtures vs live GREASE, AUTH-v3 subcontext canonicalization/criticality boundary | reproduce; explicit review required |
-| 2026-08-26 | [Daily research](daily/2026-08-26.md) | replay-state lifetime/formal-runtime fidelity, Rust/C eviction parity, pre-authentication source validation and DoS contention | reproduce / benchmark; explicit review required |
+| 2026-08-26 | [Daily research](daily/2026-08-26.md) | replay-state lifetime/formal-runtime fidelity, Rust/C eviction parity, pre-authentication source validation and DoS contention | reproduce; explicit review required |
 | 2026-08-25 | [Daily research](daily/2026-08-25.md) | resumption authorization revalidation and PSK/ticket reuse, crypto execution-context evidence, IoT deployment-context claim boundaries | reproduce / benchmark; explicit review required |
 | 2026-08-24 | [Daily research](daily/2026-08-24.md) | revocation convergence and stale-window bounds, scoped/expiring role authorization, dynamic rights lineage, correlation metadata privacy | reproduce; explicit review required |
 | 2026-08-23 | [Daily research](daily/2026-08-23.md) | SAPIC+ single-source multi-backend formal verification, anonymity-vs-unlinkability and observable-failure privacy contract, Ascon/COSE benchmark maturity | reproduce / benchmark; explicit review required |

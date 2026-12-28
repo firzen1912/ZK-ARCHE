@@ -1,0 +1,10 @@
+/target/
+/*.log
+/host_test/host_test
+/host_test/vectors.inc*
+/idf_bench/.cache/
+/idf_bench/build/
+/idf_bench/managed_components/
+/idf_bench/sdkconfig
+/idf_bench/sdkconfig.old
+/idf_bench/*.log
