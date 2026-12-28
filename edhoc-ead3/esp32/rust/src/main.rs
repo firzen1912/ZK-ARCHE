@@ -1,4 +1,5 @@
-//! E2 on the ESP32-S3: prove and verify times of the role proof, for 1 to 16 roles, every role.
+//! E2 on the ESP32-S3: prove and verify times of the role proof, for 1 to 16 roles, every role;
+//! then E4b: ML-KEM-768 keygen/encapsulate/decapsulate times.
 //! Prints raw CSV rows only (same columns as `zkead bench`), plus `#`-prefixed machine details.
 //! Nothing is averaged here; the host script saves the serial output as the raw file.
 
@@ -51,6 +52,30 @@ fn main() {
             let verify_ns = t.elapsed().as_nanos();
             if round >= WARMUP {
                 println!("{},{},{},{prove_ns},{verify_ns},{}", round - WARMUP, p.len(), s.role, proof.len());
+            }
+        }
+    }
+
+    // E4b on the device: ML-KEM-768 operations of the experimental PQ login. In a login the device only
+    // encapsulates (the gateway generates the key and decapsulates); all three are timed for completeness.
+    // Rows go into the '#' metadata so the role-proof CSV keeps its columns.
+    {
+        use ml_kem::kem::{Decapsulate, Encapsulate};
+        use ml_kem::{KemCore, MlKem768};
+        println!("# pq_note=ml-kem-768 (RustCrypto ml-kem 0.2), device role in a login: encapsulate");
+        for i in 0..(WARMUP + RUNS) {
+            let t = Instant::now();
+            let (dk, ek) = MlKem768::generate(&mut OsRng);
+            let keygen_ns = t.elapsed().as_nanos();
+            let t = Instant::now();
+            let (ct, k1) = ek.encapsulate(&mut OsRng).expect("encapsulate");
+            let encap_ns = t.elapsed().as_nanos();
+            let t = Instant::now();
+            let k2 = dk.decapsulate(&ct).expect("decapsulate");
+            let decap_ns = t.elapsed().as_nanos();
+            assert_eq!(k1, k2);
+            if i >= WARMUP {
+                println!("# pq run={} keygen_ns={keygen_ns} encap_ns={encap_ns} decap_ns={decap_ns}", i - WARMUP);
             }
         }
     }

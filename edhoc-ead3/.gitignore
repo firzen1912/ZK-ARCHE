@@ -18,3 +18,12 @@ esp32/**/.cache/
 esp32/**/.cache-failed/
 esp32/c/host_test/host_test
 esp32/vectorcheck-c/host_check
+/.venv-ble/
+esp32/halow/mm-iot-esp32/
+
+# The vendored esp-idf-sys patch has a source folder named build/ (not build output).
+!esp32/**/patches/esp-idf-sys/build/
+__pycache__/
+*.pyc
+esp32/**/components_*.lock
+esp32/**/dependencies.lock

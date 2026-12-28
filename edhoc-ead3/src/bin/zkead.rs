@@ -402,7 +402,7 @@ fn connect(args: &Args) -> Res<()> {
     };
 
     println!(
-        "side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,policy_us,prove_us,total_us,connect_us"
+        "side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,policy_us,prove_us,total_us,connect_us,cpu_us,peak_rss_kb"
     );
     for run in 0..runs {
         // TCP connect is timed separately: it is transport, not EDHOC.
@@ -412,10 +412,14 @@ fn connect(args: &Args) -> Res<()> {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut ch = Framed(stream);
-        let session = match run_initiator_session(&mut ch, &cfg, &mut versions) {
+        let cpu0 = thread_cpu_us();
+        let result = run_initiator_session(&mut ch, &cfg, &mut versions);
+        let cpu_us = thread_cpu_us().saturating_sub(cpu0);
+        let rss_kb = peak_rss_kb();
+        let session = match result {
             Ok((r, session)) => {
                 println!(
-                    "client,{run},{mode},{},1,,{},{},{},{},{},{},{},{},{},{connect_us}",
+                    "client,{run},{mode},{},1,,{},{},{},{},{},{},{},{},{},{connect_us},{cpu_us},{rss_kb}",
                     r.n_roles,
                     r.msg_len[0],
                     r.msg_len[1],
@@ -430,7 +434,7 @@ fn connect(args: &Args) -> Res<()> {
                 Some((session, r.n_roles))
             }
             Err(e) => {
-                println!("client,{run},{mode},,0,\"{e}\",,,,,,,,,,{connect_us}");
+                println!("client,{run},{mode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}");
                 None
             }
         };
@@ -1270,4 +1274,30 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// CPU time (user + system) of the calling thread, in microseconds: one login's device-side computation,
+/// without process start-up. Linux only; 0 elsewhere.
+fn thread_cpu_us() -> u64 {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_THREAD, &mut ru) == 0 {
+            let t = |tv: libc::timeval| tv.tv_sec as u64 * 1_000_000 + tv.tv_usec as u64;
+            return t(ru.ru_utime) + t(ru.ru_stime);
+        }
+    }
+    0
+}
+
+/// Peak resident set size of the whole client process so far, in KiB (Linux ru_maxrss). 0 elsewhere.
+fn peak_rss_kb() -> u64 {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut ru) == 0 {
+            return ru.ru_maxrss as u64;
+        }
+    }
+    0
 }
