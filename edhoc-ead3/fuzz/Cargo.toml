@@ -1,0 +1,64 @@
+[package]
+name = "zk-ead3-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zk-ead3 = { path = ".." }
+lakers = { version = "0.8", default-features = false }
+lakers-shared = { version = "0.8", features = ["zk_ead3_large"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std"] }
+rand = "0.8"
+curve25519-dalek = "4.1"
+
+# Same patched lakers as the main crate (see ../README.md).
+[patch.crates-io]
+lakers = { path = "../vendor/lakers" }
+lakers-shared = { path = "../vendor/lakers-shared" }
+
+# Keep this crate out of any parent workspace.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "decode_ead3"
+path = "fuzz_targets/decode_ead3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_ead2_policy"
+path = "fuzz_targets/decode_ead2_policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "owner_objects"
+path = "fuzz_targets/owner_objects.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reproof_messages"
+path = "fuzz_targets/reproof_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framed_reader"
+path = "fuzz_targets/framed_reader.rs"
+test = false
+doc = false
+bench = false

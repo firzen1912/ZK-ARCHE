@@ -1,0 +1,39 @@
+[package]
+name = "zk-ead3-vectorcheck"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ESP32-S3 known-answer check of the zk-ead3 role proof against vectors/role_proof.json"
+
+[[bin]]
+name = "zk-ead3-vectorcheck"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+zk-ead3 = { path = "../.." }
+esp-idf-svc = "0.54"
+rand = "0.8"
+curve25519-dalek = "4.1"
+
+[build-dependencies]
+embuild = "0.33.7"
+sha2 = "0.10"
+
+# Same patches as esp32/rust (patches only apply at the root of a build): the patched lakers
+# (lakers-0.8.0-zk-ead3.patch) and esp-idf-sys 0.39.0 without the libc::flock check
+# (esp-idf-sys-0.39.0-no-flock-check.patch; copy in patches/esp-idf-sys).
+[patch.crates-io]
+lakers = { path = "../../vendor/lakers" }
+lakers-shared = { path = "../../vendor/lakers-shared" }
+esp-idf-sys = { path = "patches/esp-idf-sys" }
