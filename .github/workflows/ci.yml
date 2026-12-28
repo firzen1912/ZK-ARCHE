@@ -178,8 +178,10 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          # Pinned to the toolchain the prototype is developed and measured with (new lints in later releases
+          # would otherwise fail -D warnings without any code change).
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.95.0
 
       - name: Format, test and lint
         working-directory: edhoc-ead3
