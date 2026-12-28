@@ -1,0 +1,123 @@
+diff --git a/framework/mm_shims/idf_component.yml b/framework/mm_shims/idf_component.yml
+index 0c520c9..45450a1 100644
+--- a/framework/mm_shims/idf_component.yml
++++ b/framework/mm_shims/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+     mmutils:
+         version: "==2.6.4-esp32"
+         path: ../src/mmutils
+diff --git a/framework/mm_shims/mmosal_shim_freertos_esp32.c b/framework/mm_shims/mmosal_shim_freertos_esp32.c
+index 3efc4d8..d04c7f4 100644
+--- a/framework/mm_shims/mmosal_shim_freertos_esp32.c
++++ b/framework/mm_shims/mmosal_shim_freertos_esp32.c
+@@ -124,7 +124,13 @@ void mmosal_impl_assert(void)
+ /* Function to be called as part of the secondary initialization. See [System
+  * Initialization](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-guides/startup.html#system-initialization)
+  * for more information. */
++#include "esp_idf_version.h"
++#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
++/* ESP-IDF 5.2+ takes the init stage as an extra argument. */
++ESP_SYSTEM_INIT_FN(mmosal_dump_failure_info, SECONDARY, BIT(0), 999)
++#else
+ ESP_SYSTEM_INIT_FN(mmosal_dump_failure_info, BIT(0), 999)
++#endif
+ {
+     if (preserved_failure_info.magic == ASSERT_INFO_MAGIC)
+     {
+diff --git a/framework/morselib/idf_component.yml b/framework/morselib/idf_component.yml
+index ca9b74c..e46c69e 100644
+--- a/framework/morselib/idf_component.yml
++++ b/framework/morselib/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+     mmpktmem:
+         version: "==2.6.4-esp32"
+         path: ../src/mmpktmem
+diff --git a/framework/src/mmipal/idf_component.yml b/framework/src/mmipal/idf_component.yml
+index 91ea909..2bae87d 100644
+--- a/framework/src/mmipal/idf_component.yml
++++ b/framework/src/mmipal/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+     mmutils:
+         version: "==2.6.4-esp32"
+         path: ../mmutils
+diff --git a/framework/src/mmipal/lwip/mmipal_lwip.c b/framework/src/mmipal/lwip/mmipal_lwip.c
+index 6234bd7..2d9f455 100644
+--- a/framework/src/mmipal/lwip/mmipal_lwip.c
++++ b/framework/src/mmipal/lwip/mmipal_lwip.c
+@@ -500,7 +500,9 @@ static void tcpip_init_done_handler(void *arg)
+     }
+ #endif
+ 
++#if LWIP_NETIF_LINK_CALLBACK /* not offered by ESP-IDF 5.5's lwIP config; status callback still reports */
+     netif_set_link_callback(netif, netif_status_callback);
++#endif
+     netif_set_status_callback(netif, netif_status_callback);
+ 
+ #if LWIP_IPV6
+diff --git a/framework/src/mmiperf/idf_component.yml b/framework/src/mmiperf/idf_component.yml
+index 82e0e98..c6fff4b 100644
+--- a/framework/src/mmiperf/idf_component.yml
++++ b/framework/src/mmiperf/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+     mmipal:
+         version: "==2.6.4-esp32"
+         path: ../mmipal
+diff --git a/framework/src/mmpktmem/idf_component.yml b/framework/src/mmpktmem/idf_component.yml
+index ed67500..83c35cb 100644
+--- a/framework/src/mmpktmem/idf_component.yml
++++ b/framework/src/mmpktmem/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+ description: Morse Micro Packet Memory
+ targets:
+     - esp32s3
+diff --git a/framework/src/mmutils/idf_component.yml b/framework/src/mmutils/idf_component.yml
+index 446c89e..583a843 100644
+--- a/framework/src/mmutils/idf_component.yml
++++ b/framework/src/mmutils/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+ description: Morse Micro Utilities
+ targets:
+     - esp32s3
+diff --git a/framework/src/slip/idf_component.yml b/framework/src/slip/idf_component.yml
+index f0c5f1e..ea77e29 100644
+--- a/framework/src/slip/idf_component.yml
++++ b/framework/src/slip/idf_component.yml
+@@ -3,7 +3,7 @@
+ 
+ dependencies:
+     idf:
+-        version: "==5.1.1"
++        version: ">=5.1.1"
+ description: Morse Micro SLIP Implementation
+ targets:
+     - esp32s3
