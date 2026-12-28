@@ -13,3 +13,8 @@ fuzz/target/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/
+# ESP-IDF component-manager caches and host test binaries
+esp32/**/.cache/
+esp32/**/.cache-failed/
+esp32/c/host_test/host_test
+esp32/vectorcheck-c/host_check

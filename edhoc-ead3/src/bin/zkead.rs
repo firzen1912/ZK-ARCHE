@@ -19,6 +19,9 @@
 //!   zkead reprove-bench [--roles 1,2,4,8,16] [--runs K] [--warmup W]
 //!                                                         one re-proof round trip, in-process
 //!   zkead sizes                                           message sizes, in-process
+//!   zkead gateway-bench --out DIR [--sizes 10,100,1000,10000] [--roles 2,4] [--revoked-pct 1]
+//!                 [--runs K] [--hs-runs K] [--sync-runs K]  gateway load (E5): sync, per-login
+//!                                                         steps, full handshakes; CSVs in DIR
 //!
 //! --reprove K (design §4.4b): after each successful login the gateway asks the device for K
 //! fresh role proofs over the same connection. Give the same K to serve and connect. Their rows
@@ -792,6 +795,459 @@ fn sizes(_args: &Args) -> Res<()> {
     Ok(())
 }
 
+// ---- E5: gateway load (design §5) ----
+
+/// A device for the gateway benchmarks: a fresh P-256 key pair and its CCS credential, built in
+/// the same layout as the RFC 9529 CRED_R (empty subject) with a 2-byte kid `idx + 1`
+/// (big-endian), so every device has its own key and its own kid.
+fn bench_device(idx: u32) -> Res<([u8; 32], Vec<u8>)> {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let sk = p256::SecretKey::random(&mut OsRng);
+    let pt = sk.public_key().to_encoded_point(false);
+    let kid = u16::try_from(idx + 1)?.to_be_bytes();
+    let mut c = vec![
+        0xA2, 0x02, 0x60, 0x08, 0xA1, 0x01, 0xA5, 0x01, 0x02, 0x02, 0x42, kid[0], kid[1], 0x20,
+        0x01, 0x21, 0x58, 0x20,
+    ];
+    c.extend_from_slice(pt.x().ok_or("no x")?);
+    c.extend_from_slice(&[0x22, 0x58, 0x20]);
+    c.extend_from_slice(pt.y().ok_or("no y")?);
+    Ok((sk.to_bytes().into(), c))
+}
+
+/// Times only the gateway's own work: records how long `recv` blocked after the first message
+/// (i.e. while the device computed message_3), so it can be subtracted from the responder total.
+struct TimedCh {
+    inner: Mem,
+    first: bool,
+    wait: Duration,
+}
+
+impl Channel for TimedCh {
+    fn send(&mut self, msg: &[u8]) -> std::io::Result<()> {
+        self.inner.send(msg)
+    }
+    fn recv(&mut self) -> std::io::Result<Vec<u8>> {
+        if self.first {
+            self.first = false;
+            return self.inner.recv();
+        }
+        let t = Instant::now();
+        let m = self.inner.recv();
+        self.wait += t.elapsed();
+        m
+    }
+}
+
+struct BenchDevice {
+    i: [u8; 32],
+    cred_i: Vec<u8>,
+    /// ID_CRED_I as the gateway's registry keys it (`{4: kid}`), and the raw kid.
+    id_cred: Vec<u8>,
+    kid: Vec<u8>,
+    secret: RoleSecret,
+    commitment: RistrettoPoint,
+    record_wire: Vec<u8>,
+    revoked: bool,
+}
+
+struct BenchNet {
+    n: usize,
+    devices: Vec<BenchDevice>,
+    revocation_wire: Vec<u8>,
+    revocation: RevocationList,
+    /// Loaded registry (records + revocation list), as the gateway holds it.
+    registry: Registry,
+    /// Mirror of the registry's kid index (HashMap keyed by ID_CRED_I, as in flow.rs), because
+    /// `Registry`'s map is private: lookups are timed on this mirror.
+    mirror: HashMap<Vec<u8>, DeviceRecord>,
+}
+
+/// `zkead gateway-bench --out DIR [--sizes 10,100,1000,10000] [--roles 2,4] [--revoked-pct 1]
+///  [--runs K] [--warmup W] [--hs-runs K] [--hs-warmup W] [--sync-runs K] [--sync-warmup W]`
+///
+/// Writes three raw CSV files into DIR (created, never overwritten): sync.csv (loading and
+/// checking every owner signature, per registry size), ops.csv (per-login steps: kid lookup,
+/// revocation check, role-proof verification, timer overhead) and handshake.csv (full in-process
+/// responder handshakes against a device of the registry). Rows in each round run in shuffled order.
+fn gateway_bench(args: &Args) -> Res<()> {
+    use rand::seq::SliceRandom;
+    use rand::Rng;
+    use std::hint::black_box;
+    let list = |k: &str, d: &str| -> Res<Vec<usize>> {
+        Ok(args
+            .opt
+            .get(k)
+            .map(String::as_str)
+            .unwrap_or(d)
+            .split(',')
+            .map(|s| s.trim().parse())
+            .collect::<Result<_, _>>()?)
+    };
+    let sizes = list("sizes", "10,100,1000,10000")?;
+    let role_sets = list("roles", "2,4")?;
+    let revoked_pct: f64 = args.get("revoked-pct", 1.0)?;
+    let runs: usize = args.get("runs", 2000)?;
+    let warmup: usize = args.get("warmup", 200)?;
+    let hs_runs: usize = args.get("hs-runs", 300)?;
+    let hs_warmup: usize = args.get("hs-warmup", 20)?;
+    let sync_runs: usize = args.get("sync-runs", 15)?;
+    let sync_warmup: usize = args.get("sync-warmup", 2)?;
+    let dir = std::path::PathBuf::from(args.req("out")?);
+    std::fs::create_dir_all(&dir)?;
+    let create = |name: &str| -> Res<std::io::BufWriter<std::fs::File>> {
+        Ok(std::io::BufWriter::new(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))?,
+        ))
+    };
+    let max_role = *role_sets.iter().max().ok_or("no role sets")? as u64;
+    let owner = OwnerKey::generate(&mut OsRng);
+    let opub = owner.public();
+    let now = unix_now();
+
+    // One owner-signed policy per role-set size, for the test CRED_R (this gateway).
+    let mut policies = Vec::new();
+    for &k in &role_sets {
+        let roles = RolePolicy::first_n(k).map_err(|e| format!("{e}"))?;
+        let wire = Policy {
+            owner_id: owner.id(),
+            network_id: 1,
+            gateway: gateway_id(&bytes(CRED_R)),
+            version: 1,
+            not_after: now + YEAR,
+            roles,
+        }
+        .sign(&owner)?;
+        policies.push((k, GatewayPolicy::new(&opub, wire, &bytes(CRED_R), now)?));
+    }
+
+    // Networks: devices with fresh P-256 keys, roles uniform in 1..=max_role, ceil(pct% of n)
+    // revoked (at random).
+    let mut nets = Vec::new();
+    for &n in &sizes {
+        let n_rev = ((n as f64) * revoked_pct / 100.0).ceil() as usize;
+        let mut idx: Vec<usize> = (0..n).collect();
+        idx.shuffle(&mut OsRng);
+        let revoked_set: std::collections::HashSet<usize> = idx[..n_rev].iter().copied().collect();
+        let mut devices = Vec::with_capacity(n);
+        for d in 0..n {
+            let (i, cred_i) = bench_device(d as u32)?;
+            let cred = lakers::Credential::parse_ccs(&cred_i).map_err(|e| format!("{e:?}"))?;
+            let id_cred = cred
+                .by_kid()
+                .map_err(|e| format!("{e:?}"))?
+                .as_full_value()
+                .to_vec();
+            let kid = cred.kid.as_ref().ok_or("no kid")?.as_slice().to_vec();
+            let role = OsRng.gen_range(1..=max_role);
+            let (secret, commitment) = role_proof::enroll(&mut OsRng, role);
+            let record_wire = DeviceRecord {
+                owner_id: owner.id(),
+                cred_i: cred_i.clone(),
+                commitment,
+                not_after: now + YEAR,
+                version: 1,
+            }
+            .sign(&owner)?;
+            devices.push(BenchDevice {
+                i,
+                cred_i,
+                id_cred,
+                kid,
+                secret,
+                commitment,
+                record_wire,
+                revoked: revoked_set.contains(&d),
+            });
+        }
+        let revocation = RevocationList::new(
+            owner.id(),
+            1,
+            now,
+            devices
+                .iter()
+                .filter(|d| d.revoked)
+                .map(|d| d.kid.clone())
+                .collect(),
+        );
+        let revocation_wire = revocation.sign(&owner)?;
+        let mut registry = Registry::default();
+        let mut mirror = HashMap::new();
+        for d in &devices {
+            registry.insert_signed(&opub, &d.record_wire, now)?;
+            mirror.insert(
+                d.id_cred.clone(),
+                DeviceRecord::verify(&opub, &d.record_wire)?,
+            );
+        }
+        registry.set_revocation_list(&opub, &revocation_wire, now)?;
+        nets.push(BenchNet {
+            n,
+            devices,
+            revocation_wire,
+            revocation,
+            registry,
+            mirror,
+        });
+    }
+
+    // 1. One-time sync: verify every owner signature (records, then the revocation list), into
+    //    a fresh registry, per size.
+    {
+        let mut f = create("sync.csv")?;
+        writeln!(
+            f,
+            "round,n_devices,n_revoked,records_ns,revocation_ns,policy_ns,record_bytes,revocation_bytes"
+        )?;
+        let mut order: Vec<usize> = (0..nets.len()).collect();
+        let pwire = policies[0].1.wire().to_vec();
+        for round in 0..(sync_warmup + sync_runs) {
+            order.shuffle(&mut OsRng);
+            for &ni in &order {
+                let net = &nets[ni];
+                let mut reg = Registry::default();
+                let t = Instant::now();
+                for d in &net.devices {
+                    reg.insert_signed(&opub, &d.record_wire, now)?;
+                }
+                let rec_ns = t.elapsed().as_nanos();
+                let t = Instant::now();
+                reg.set_revocation_list(&opub, &net.revocation_wire, now)?;
+                let rev_ns = t.elapsed().as_nanos();
+                let t = Instant::now();
+                black_box(GatewayPolicy::new(
+                    &opub,
+                    pwire.clone(),
+                    &bytes(CRED_R),
+                    now,
+                )?);
+                let pol_ns = t.elapsed().as_nanos();
+                black_box(reg.len());
+                if round >= sync_warmup {
+                    let rb: usize = net.devices.iter().map(|d| d.record_wire.len()).sum();
+                    writeln!(
+                        f,
+                        "{},{},{},{rec_ns},{rev_ns},{pol_ns},{rb},{}",
+                        round - sync_warmup,
+                        net.n,
+                        net.revocation.revoked.len(),
+                        net.revocation_wire.len()
+                    )?;
+                }
+            }
+        }
+        f.flush()?;
+    }
+
+    // 2. Per-login steps, timed one call at a time. Devices drawn uniformly from the registry
+    //    (revoked ones included, as a gateway sees them before the check). Proofs for the
+    //    verification step are made beforehand, each for its own random session id.
+    {
+        let mut f = create("ops.csv")?;
+        writeln!(f, "round,op,n_devices,n_revoked,n_roles,device,hit,ns")?;
+        struct Pre {
+            dev: usize,
+            sid: [u8; 32],
+            proof: Vec<u8>,
+        }
+        // (net, policy index) -> pool of precomputed proofs from eligible devices.
+        let pool_len = 64;
+        let mut pools: HashMap<(usize, usize), Vec<Pre>> = HashMap::new();
+        for (ni, net) in nets.iter().enumerate() {
+            for (pi, (_, gp)) in policies.iter().enumerate() {
+                let roles = &gp.policy().roles;
+                let eligible: Vec<usize> = (0..net.n)
+                    .filter(|&d| roles.roles().contains(&net.devices[d].secret.role))
+                    .collect();
+                let mut pool = Vec::new();
+                for _ in 0..pool_len {
+                    let dev = *eligible.choose(&mut OsRng).ok_or("no eligible device")?;
+                    let d = &net.devices[dev];
+                    let mut sid = [0u8; 32];
+                    OsRng.fill(&mut sid);
+                    let ctx = ProofContext {
+                        session_id: &sid,
+                        device_cred: &d.cred_i,
+                    };
+                    let proof =
+                        role_proof::prove(&mut OsRng, roles, &d.secret, &d.commitment, &ctx)?;
+                    pool.push(Pre { dev, sid, proof });
+                }
+                pools.insert((ni, pi), pool);
+            }
+        }
+        #[derive(Clone, Copy)]
+        enum Op {
+            Timer,
+            Lookup,
+            Revocation,
+            Verify(usize),
+        }
+        let mut cases: Vec<(usize, Op)> = Vec::new();
+        for ni in 0..nets.len() {
+            cases.push((ni, Op::Timer));
+            cases.push((ni, Op::Lookup));
+            cases.push((ni, Op::Revocation));
+            for pi in 0..policies.len() {
+                cases.push((ni, Op::Verify(pi)));
+            }
+        }
+        for round in 0..(warmup + runs) {
+            cases.shuffle(&mut OsRng);
+            for &(ni, op) in &cases {
+                let net = &nets[ni];
+                let (name, k, dev, hit, ns) = match op {
+                    Op::Timer => {
+                        let t = Instant::now();
+                        let ns = black_box(t).elapsed().as_nanos();
+                        ("timer", 0, 0, true, ns)
+                    }
+                    Op::Lookup => {
+                        let dev = OsRng.gen_range(0..net.n);
+                        let key = net.devices[dev].id_cred.as_slice();
+                        let t = Instant::now();
+                        let r = black_box(net.mirror.get(black_box(key)));
+                        let ns = t.elapsed().as_nanos();
+                        ("lookup", 0, dev, r.is_some(), ns)
+                    }
+                    Op::Revocation => {
+                        let dev = OsRng.gen_range(0..net.n);
+                        let kid = net.devices[dev].kid.as_slice();
+                        let t = Instant::now();
+                        let r = black_box(net.revocation.is_revoked(black_box(kid)));
+                        let ns = t.elapsed().as_nanos();
+                        if r != net.devices[dev].revoked {
+                            return Err("revocation check disagrees".into());
+                        }
+                        ("revocation", 0, dev, r, ns)
+                    }
+                    Op::Verify(pi) => {
+                        let pool = &pools[&(ni, pi)];
+                        let pre = &pool[OsRng.gen_range(0..pool.len())];
+                        let d = &net.devices[pre.dev];
+                        let rec = &net.mirror[&d.id_cred];
+                        let ctx = ProofContext {
+                            session_id: &pre.sid,
+                            device_cred: &rec.cred_i,
+                        };
+                        let gp = &policies[pi].1;
+                        let t = Instant::now();
+                        let r = role_proof::verify(
+                            &gp.policy().roles,
+                            &rec.commitment,
+                            &ctx,
+                            &pre.proof,
+                        );
+                        let ns = t.elapsed().as_nanos();
+                        r?;
+                        ("verify", policies[pi].0, pre.dev, true, ns)
+                    }
+                };
+                if round >= warmup {
+                    writeln!(
+                        f,
+                        "{},{name},{},{},{k},{dev},{},{ns}",
+                        round - warmup,
+                        net.n,
+                        net.revocation.revoked.len(),
+                        u8::from(hit)
+                    )?;
+                }
+            }
+        }
+        f.flush()?;
+    }
+
+    // 3. Full handshakes: gateway on this thread with the whole registry (revocation list
+    //    installed, max age 1 day), device (a random non-revoked registry device whose role is
+    //    in the policy) on a second thread, in-memory channel.
+    {
+        let mut f = create("handshake.csv")?;
+        writeln!(
+            f,
+            "round,n_devices,n_revoked,n_roles,device,gw_total_ns,gw_wait_m3_ns,gw_busy_ns,gw_verify_ns,m3_bytes"
+        )?;
+        let mut cfgs = Vec::new();
+        for (ni, net) in nets.iter().enumerate() {
+            for (pi, (k, gp)) in policies.iter().enumerate() {
+                let eligible: Vec<usize> = (0..net.n)
+                    .filter(|&d| {
+                        !net.devices[d].revoked
+                            && gp
+                                .policy()
+                                .roles
+                                .roles()
+                                .contains(&net.devices[d].secret.role)
+                    })
+                    .collect();
+                let cfg = ResponderConfig {
+                    policy: Some(gp.clone()),
+                    now: Some(now),
+                    max_revocation_age: Some(86_400),
+                    ..ResponderConfig::plain(key(R), bytes(CRED_R), net.registry.clone())
+                };
+                cfgs.push((ni, pi, *k, eligible, cfg));
+            }
+        }
+        let mut order: Vec<usize> = (0..cfgs.len()).collect();
+        for round in 0..(hs_warmup + hs_runs) {
+            order.shuffle(&mut OsRng);
+            for &ci in &order {
+                let (ni, _pi, k, eligible, cfg) = &cfgs[ci];
+                let net = &nets[*ni];
+                let dev = *eligible.choose(&mut OsRng).ok_or("no eligible device")?;
+                let d = &net.devices[dev];
+                let icfg = InitiatorConfig {
+                    i: d.i,
+                    cred_i: d.cred_i.clone(),
+                    cred_r: Some(bytes(CRED_R)),
+                    role: Some(RoleClaim {
+                        secret: d.secret.clone(),
+                        commitment: d.commitment,
+                        owner: opub,
+                        k_min: 2,
+                    }),
+                };
+                let (mut dev_ch, gw_ch) = mem_pair();
+                let device = std::thread::spawn(move || {
+                    let r = run_initiator(&mut dev_ch, &icfg, &mut VersionStore::default());
+                    drop(dev_ch);
+                    r.map(|_| ()).map_err(|e| e.to_string())
+                });
+                let mut ch = TimedCh {
+                    inner: gw_ch,
+                    first: true,
+                    wait: Duration::ZERO,
+                };
+                let r = run_responder(&mut ch, cfg);
+                let wait = ch.wait.as_nanos();
+                drop(ch); // the device sees EOF if the gateway stopped early
+                let dres = device.join().map_err(|_| "device thread panicked")?;
+                let rep = r.map_err(|e| format!("gateway: {e} (device: {dres:?})"))?;
+                dres.map_err(|e| format!("device: {e}"))?;
+                if round >= hs_warmup {
+                    let total = rep.total.as_nanos();
+                    writeln!(
+                        f,
+                        "{},{},{},{k},{dev},{total},{wait},{},{},{}",
+                        round - hs_warmup,
+                        net.n,
+                        net.revocation.revoked.len(),
+                        total.saturating_sub(wait),
+                        rep.verify.as_nanos(),
+                        rep.msg_len[2]
+                    )?;
+                }
+            }
+        }
+        f.flush()?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args = parse_args();
     let res = match args.pos.first().map(String::as_str) {
@@ -804,8 +1260,9 @@ fn main() {
         Some("bench") => bench(&args),
         Some("reprove-bench") => reprove_bench(&args),
         Some("sizes") => sizes(&args),
+        Some("gateway-bench") => gateway_bench(&args),
         _ => Err(
-            "usage: zkead owner|enroll|policy|revoke|serve|connect|bench|reprove-bench|sizes (see src/bin/zkead.rs)"
+            "usage: zkead owner|enroll|policy|revoke|serve|connect|bench|reprove-bench|sizes|gateway-bench (see src/bin/zkead.rs)"
                 .into(),
         ),
     };
