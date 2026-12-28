@@ -1,0 +1,49 @@
+[package]
+name = "zk-ead3-esp32-login-halow"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ESP32-S3 full ZK-ARCHE logins over Wi-Fi HaLow (Morse Micro WM6108 over SPI) against `zkead serve`"
+
+[[bin]]
+name = "zk-ead3-esp32-login-halow"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+zk-ead3 = { path = "../.." }
+esp-idf-svc = "0.54"
+rand = "0.8"
+log = "0.4"
+# Already in Cargo.lock (esp-idf-svc uses it): Wi-Fi SSID/password types.
+heapless = "0.9"
+curve25519-dalek = "4.1"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+# Same patched lakers as the host build (patches only apply at the root of a build).
+[patch.crates-io]
+lakers = { path = "../../vendor/lakers" }
+lakers-shared = { path = "../../vendor/lakers-shared" }
+# esp-idf-sys 0.39.0 checks libc::flock, which no libc release defines for ESP-IDF yet, so the build fails.
+# This copy drops that one check (esp-idf-sys-0.39.0-no-flock-check.patch); nothing here uses flock.
+# (0.38 instead fails a wchar_t size check on Xtensa that 0.39 fixed.)
+esp-idf-sys = { path = "../rust-login/patches/esp-idf-sys" }
+
+# Morse Micro HaLow driver (Seeed mm-iot-esp32 fork, Apache-2.0) and a small C glue that brings the link up through
+# its lwIP netif (mmipal). Paths are relative to this crate; MMIOT_ROOT is set in .cargo/config.toml.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/halow_glue"]
+bindings_header = "components/halow_glue/include/halow_glue.h"
+bindings_module = "halow"
