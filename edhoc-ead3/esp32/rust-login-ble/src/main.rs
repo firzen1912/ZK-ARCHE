@@ -11,7 +11,7 @@
 //! Prints raw CSV rows like the Wi-Fi firmware (with ATT MTU in place of RSSI) and `# DONE`.
 
 use curve25519_dalek::scalar::Scalar;
-use esp32_nimble::{uuid128, BLEAdvertisementData, BLEDevice, NimbleProperties};
+use esp32_nimble::{uuid128, BLEAdvertisementData, BLEDevice, NimbleProperties, NimbleSub};
 use esp_idf_svc::sys;
 use std::collections::VecDeque;
 use std::io;
@@ -147,9 +147,11 @@ fn main() {
         });
     }
     {
-        let conn = conn.clone();
+        let (conn, subscribed) = (conn.clone(), subscribed.clone());
         server.on_disconnect(move |_desc, _reason| {
+            // NimBLE re-advertises on disconnect; the bridge must connect and subscribe again.
             conn.store(u16::MAX, Ordering::SeqCst);
+            subscribed.store(0, Ordering::SeqCst);
         });
     }
     let svc = server.create_service(uuid128!("5a4b4152-4348-452d-424c-450000000001"));
@@ -177,8 +179,10 @@ fn main() {
     }
     for c in [&tx, &ctrl] {
         let s = subscribed.clone();
-        c.lock().on_subscribe(move |_, _, _| {
-            s.fetch_add(1, Ordering::SeqCst);
+        c.lock().on_subscribe(move |_, _, sub| {
+            if sub.contains(NimbleSub::NOTIFY) {
+                s.fetch_add(1, Ordering::SeqCst);
+            }
         });
     }
     let adv = ble.get_advertising();
@@ -189,9 +193,17 @@ fn main() {
     println!("# ble_advertising name={DEVICE_NAME}");
 
     let t = Instant::now();
-    while conn.load(Ordering::SeqCst) == u16::MAX || subscribed.load(Ordering::SeqCst) < 2 {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let ready = |timeout: Duration| -> bool {
+        let deadline = Instant::now() + timeout;
+        while conn.load(Ordering::SeqCst) == u16::MAX || subscribed.load(Ordering::SeqCst) < 2 {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    };
+    while !ready(Duration::from_secs(3600)) {}
     // Give the MTU exchange a moment, then read the negotiated value from the connection.
     std::thread::sleep(Duration::from_millis(500));
     let handle = conn.load(Ordering::SeqCst);
@@ -254,8 +266,16 @@ fn main() {
         let measured = run >= WARMUP;
         let r = run.wrapping_sub(WARMUP);
         let m = mtu.load(Ordering::SeqCst);
-        let t = Instant::now();
         inbox.clear();
+        // A dropped link is waited out (the bridge reconnects), not counted as 300 failed logins.
+        if conn.load(Ordering::SeqCst) == u16::MAX || subscribed.load(Ordering::SeqCst) < 2 {
+            println!("# ble_reconnect_wait run={run}");
+            if !ready(Duration::from_secs(120)) {
+                println!("# FAILED no bridge for 120 s");
+                break;
+            }
+        }
+        let t = Instant::now();
         // "Open": the bridge connects to the gateway and acknowledges; timed like a TCP connect.
         if notify_ctrl(1).is_err() || !wait_ack() {
             failures += 1;
