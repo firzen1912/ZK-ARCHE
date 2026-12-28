@@ -1,0 +1,265 @@
+File "zkarche_privacy_broken_noblind.pv", line 85, characters 7-9:
+Warning: identifier sid rebound.
+File "zkarche_privacy_broken_noblind.pv", line 109, characters 7-9:
+Warning: identifier sid rebound.
+Linear part:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Completing equations...
+Completed equations:
+exp(exp(g,x),y) = exp(exp(g,y),x)
+Convergent part: No equation.
+Biprocess 0 (that is, the initial process):
+{1}new skO: skey;
+{2}let pkO: spkey = spk(skO) in
+{3}out(c, pkO);
+{4}new skG1: exponent;
+{5}new skGX: exponent;
+{6}let cG1: G = exp(g,skG1) in
+{7}let cGX: G = exp(g,skGX) in
+{8}out(c, (cG1,cGX));
+{9}let pol1: bitstring = sign((cG1,rs(rA,rB),v1),skO) in
+{10}let polX: bitstring = sign((cGX,rs(rB,rA),v2),skO) in
+{11}out(c, (pol1,polX));
+{12}out(c, skGX);
+{13}new skD: exponent;
+{14}let cD: G = exp(g,skD) in
+{15}out(c, cD);
+{16}out(c, sign((cD,commit(choice[rA,rB],empty)),skO));
+(
+    {17}!
+    {18}let skR: exponent = skG1 in
+    {19}let rr: bitstring = rs(rA,rB) in
+    {20}let credR: G = exp(g,skR) in
+    {21}in(c, gx: G);
+    {22}new y: exponent;
+    {23}let gy: G = exp(g,y) in
+    {24}let th2: bitstring = h((gy,h(gx))) in
+    {25}let prk2e: bitstring = ext(th2,exp(gx,y)) in
+    {26}let prk3e2m: bitstring = ext(prk2e,exp(gx,skR)) in
+    {27}let mac2: bitstring = mac(prk3e2m,(credR,th2,pol1)) in
+    {28}let pt2: bitstring = (credR,mac2,pol1) in
+    {29}let ct2: bitstring = xenc(kdf(prk2e,(lks2,th2)),pt2) in
+    {30}let sid_1: bitstring = h((gx,(gy,ct2))) in
+    {31}out(c, (gy,ct2));
+    {32}let th3: bitstring = h((th2,pt2,credR)) in
+    {33}let k3: bitstring = kdf(prk3e2m,(lk3,th3)) in
+    {34}in(c, m3: bitstring);
+    {35}let (credI: G,mac3: bitstring,pi: bitstring) = adec(k3,th3,m3) in
+    {36}in(c, rec: bitstring);
+    {37}let (=credI,cm: bitstring) = checksign(rec,pkO) in
+    {38}let prk4e3m: bitstring = ext(prk3e2m,exp(credI,y)) in
+    {39}if (mac3 = mac(prk4e3m,(credI,th3,pi))) then
+    {40}if (checkproof(pi,cm,rr,sid_1,credI) = true) then
+    {41}let pt3: bitstring = (credI,mac3,pi) in
+    {42}let th4: bitstring = h((th3,pt3,credI)) in
+    {43}let k4: bitstring = kdf(prk4e3m,(lk4,th4)) in
+    {44}out(c, aenc(k4,th4,empty))
+) | (
+    {45}!
+    {46}let skI: exponent = skD in
+    {47}let r: role = choice[rA,rB] in
+    {48}let b: bitstring = empty in
+    {49}let credI_1: G = exp(g,skI) in
+    {50}new x: exponent;
+    {51}let gx_1: G = exp(g,x) in
+    {52}out(c, gx_1);
+    {53}in(c, (gy_1: G,ct2_1: bitstring));
+    {54}let th2_1: bitstring = h((gy_1,h(gx_1))) in
+    {55}let prk2e_1: bitstring = ext(th2_1,exp(gy_1,x)) in
+    {56}let (credR_1: G,mac2_1: bitstring,ead2: bitstring) = xdec(kdf(prk2e_1,(lks2,th2_1)),ct2_1) in
+    {57}let prk3e2m_1: bitstring = ext(prk2e_1,exp(credR_1,x)) in
+    {58}if (mac2_1 = mac(prk3e2m_1,(credR_1,th2_1,ead2))) then
+    {59}let (=credR_1,rr_1: bitstring,v: bitstring) = checksign(ead2,pkO) in
+    {60}if (member(r,rr_1) = true) then
+    {61}let pt2_1: bitstring = (credR_1,mac2_1,ead2) in
+    {62}let th3_1: bitstring = h((th2_1,pt2_1,credR_1)) in
+    {63}let prk4e3m_1: bitstring = ext(prk3e2m_1,exp(gy_1,skI)) in
+    {64}let sid_2: bitstring = h((gx_1,(gy_1,ct2_1))) in
+    {65}let pi_1: bitstring = zkp(r,b,rr_1,sid_2,credI_1) in
+    {66}out(c, pi_1);
+    {67}let mac3_1: bitstring = mac(prk4e3m_1,(credI_1,th3_1,pi_1)) in
+    {68}let pt3_1: bitstring = (credI_1,mac3_1,pi_1) in
+    {69}let k3_1: bitstring = kdf(prk3e2m_1,(lk3,th3_1)) in
+    {70}out(c, aenc(k3_1,th3_1,pt3_1));
+    {71}let th4_1: bitstring = h((th3_1,pt3_1,credI_1)) in
+    {72}let k4_1: bitstring = kdf(prk4e3m_1,(lk4,th4_1)) in
+    {73}in(c, m4: bitstring);
+    {74}if (adec(k4_1,th4_1,m4) = empty) then
+    {75}out(c, empty)
+)
+
+-- Observational equivalence in biprocess 1 (that is, biprocess 0, with let moved downwards):
+{1}new skO: skey;
+{2}let pkO: spkey = spk(skO) in
+{3}out(c, pkO);
+{4}new skG1: exponent;
+{5}new skGX: exponent;
+{7}let cGX: G = exp(g,skGX) in
+{6}let cG1: G = exp(g,skG1) in
+{8}out(c, (cG1,cGX));
+{10}let polX: bitstring = sign((cGX,rs(rB,rA),v2),skO) in
+{9}let pol1: bitstring = sign((cG1,rs(rA,rB),v1),skO) in
+{11}out(c, (pol1,polX));
+{12}out(c, skGX);
+{13}new skD: exponent;
+{14}let cD: G = exp(g,skD) in
+{15}out(c, cD);
+{16}out(c, sign((cD,commit(choice[rA,rB],empty)),skO));
+(
+    {17}!
+    {21}in(c, gx: G);
+    {22}new y: exponent;
+    {23}let gy: G = exp(g,y) in
+    {24}let th2: bitstring = h((gy,h(gx))) in
+    {25}let prk2e: bitstring = ext(th2,exp(gx,y)) in
+    {18}let skR: exponent = skG1 in
+    {26}let prk3e2m: bitstring = ext(prk2e,exp(gx,skR)) in
+    {20}let credR: G = exp(g,skR) in
+    {27}let mac2: bitstring = mac(prk3e2m,(credR,th2,pol1)) in
+    {28}let pt2: bitstring = (credR,mac2,pol1) in
+    {29}let ct2: bitstring = xenc(kdf(prk2e,(lks2,th2)),pt2) in
+    {31}out(c, (gy,ct2));
+    {34}in(c, m3: bitstring);
+    {32}let th3: bitstring = h((th2,pt2,credR)) in
+    {33}let k3: bitstring = kdf(prk3e2m,(lk3,th3)) in
+    {35}let (credI: G,mac3: bitstring,pi: bitstring) = adec(k3,th3,m3) in
+    {36}in(c, rec: bitstring);
+    {37}let (=credI,cm: bitstring) = checksign(rec,pkO) in
+    {38}let prk4e3m: bitstring = ext(prk3e2m,exp(credI,y)) in
+    {39}if (mac3 = mac(prk4e3m,(credI,th3,pi))) then
+    {30}let sid_1: bitstring = h((gx,(gy,ct2))) in
+    {19}let rr: bitstring = rs(rA,rB) in
+    {40}if (checkproof(pi,cm,rr,sid_1,credI) = true) then
+    {41}let pt3: bitstring = (credI,mac3,pi) in
+    {42}let th4: bitstring = h((th3,pt3,credI)) in
+    {43}let k4: bitstring = kdf(prk4e3m,(lk4,th4)) in
+    {44}out(c, aenc(k4,th4,empty))
+) | (
+    {45}!
+    {50}new x: exponent;
+    {51}let gx_1: G = exp(g,x) in
+    {52}out(c, gx_1);
+    {53}in(c, (gy_1: G,ct2_1: bitstring));
+    {54}let th2_1: bitstring = h((gy_1,h(gx_1))) in
+    {55}let prk2e_1: bitstring = ext(th2_1,exp(gy_1,x)) in
+    {56}let (credR_1: G,mac2_1: bitstring,ead2: bitstring) = xdec(kdf(prk2e_1,(lks2,th2_1)),ct2_1) in
+    {57}let prk3e2m_1: bitstring = ext(prk2e_1,exp(credR_1,x)) in
+    {58}if (mac2_1 = mac(prk3e2m_1,(credR_1,th2_1,ead2))) then
+    {59}let (=credR_1,rr_1: bitstring,v: bitstring) = checksign(ead2,pkO) in
+    {47}let r: role = choice[rA,rB] in
+    {60}if (member(r,rr_1) = true) then
+    {64}let sid_2: bitstring = h((gx_1,(gy_1,ct2_1))) in
+    {46}let skI: exponent = skD in
+    {49}let credI_1: G = exp(g,skI) in
+    {48}let b: bitstring = empty in
+    {65}let pi_1: bitstring = zkp(r,b,rr_1,sid_2,credI_1) in
+    {66}out(c, pi_1);
+    {61}let pt2_1: bitstring = (credR_1,mac2_1,ead2) in
+    {62}let th3_1: bitstring = h((th2_1,pt2_1,credR_1)) in
+    {69}let k3_1: bitstring = kdf(prk3e2m_1,(lk3,th3_1)) in
+    {63}let prk4e3m_1: bitstring = ext(prk3e2m_1,exp(gy_1,skI)) in
+    {67}let mac3_1: bitstring = mac(prk4e3m_1,(credI_1,th3_1,pi_1)) in
+    {68}let pt3_1: bitstring = (credI_1,mac3_1,pi_1) in
+    {70}out(c, aenc(k3_1,th3_1,pt3_1));
+    {73}in(c, m4: bitstring);
+    {71}let th4_1: bitstring = h((th3_1,pt3_1,credI_1)) in
+    {72}let k4_1: bitstring = kdf(prk4e3m_1,(lk4,th4_1)) in
+    {74}if (adec(k4_1,th4_1,m4) = empty) then
+    {75}out(c, empty)
+)
+
+Translating the process into Horn clauses...
+Termination warning: v_1 ≠ v_2 && attacker2(v_3,v_1) && attacker2(v_3,v_2) -> bad
+Selecting 0
+Termination warning: v_1 ≠ v_2 && attacker2(v_1,v_3) && attacker2(v_2,v_3) -> bad
+Selecting 0
+Completing...
+Termination warning: v_1 ≠ v_2 && attacker2(v_3,v_1) && attacker2(v_3,v_2) -> bad
+Selecting 0
+Termination warning: v_1 ≠ v_2 && attacker2(v_1,v_3) && attacker2(v_2,v_3) -> bad
+Selecting 0
+200 rules inserted. Base: 200 rules (39 with conclusion selected). Queue: 2338 rules.
+400 rules inserted. Base: 400 rules (39 with conclusion selected). Queue: 2330 rules.
+600 rules inserted. Base: 600 rules (39 with conclusion selected). Queue: 2322 rules.
+800 rules inserted. Base: 800 rules (39 with conclusion selected). Queue: 2314 rules.
+1000 rules inserted. Base: 1000 rules (41 with conclusion selected). Queue: 2294 rules.
+1200 rules inserted. Base: 1200 rules (41 with conclusion selected). Queue: 2226 rules.
+1400 rules inserted. Base: 1400 rules (41 with conclusion selected). Queue: 2159 rules.
+1600 rules inserted. Base: 1600 rules (41 with conclusion selected). Queue: 2090 rules.
+1800 rules inserted. Base: 1800 rules (41 with conclusion selected). Queue: 2022 rules.
+2000 rules inserted. Base: 2000 rules (41 with conclusion selected). Queue: 1952 rules.
+2200 rules inserted. Base: 2200 rules (41 with conclusion selected). Queue: 1886 rules.
+2400 rules inserted. Base: 2400 rules (46 with conclusion selected). Queue: 1864 rules.
+2600 rules inserted. Base: 2599 rules (54 with conclusion selected). Queue: 1900 rules.
+2800 rules inserted. Base: 2799 rules (58 with conclusion selected). Queue: 1938 rules.
+3000 rules inserted. Base: 2999 rules (63 with conclusion selected). Queue: 1985 rules.
+3200 rules inserted. Base: 3199 rules (83 with conclusion selected). Queue: 2088 rules.
+3400 rules inserted. Base: 3394 rules (84 with conclusion selected). Queue: 2087 rules.
+3600 rules inserted. Base: 3594 rules (84 with conclusion selected). Queue: 2087 rules.
+3800 rules inserted. Base: 3794 rules (84 with conclusion selected). Queue: 2087 rules.
+4000 rules inserted. Base: 3994 rules (84 with conclusion selected). Queue: 2087 rules.
+4200 rules inserted. Base: 4194 rules (84 with conclusion selected). Queue: 2087 rules.
+goal reachable: bad
+
+Derivation:
+
+1. The message sign((exp(g,skD[]),commit(rA,empty)),skO[]) (resp. sign((exp(g,skD[]),commit(rB,empty)),skO[])) may be sent to the attacker at output {16}.
+attacker2(sign((exp(g,skD[]),commit(rA,empty)),skO[]),sign((exp(g,skD[]),commit(rB,empty)),skO[])).
+
+2. By 1, the attacker may know sign((exp(g,skD[]),commit(rA,empty)),skO[]) (resp. sign((exp(g,skD[]),commit(rB,empty)),skO[])).
+Using the function getmess the attacker may obtain (exp(g,skD[]),commit(rA,empty)) (resp. (exp(g,skD[]),commit(rB,empty))).
+attacker2((exp(g,skD[]),commit(rA,empty)),(exp(g,skD[]),commit(rB,empty))).
+
+3. By 2, the attacker may know (exp(g,skD[]),commit(rA,empty)) (resp. (exp(g,skD[]),commit(rB,empty))).
+Using the function 2-proj-2-tuple the attacker may obtain commit(rA,empty) (resp. commit(rB,empty)).
+attacker2(commit(rA,empty),commit(rB,empty)).
+
+4. Using the function empty the attacker may obtain empty (resp. empty).
+attacker2(empty,empty).
+
+5. Using the function rA the attacker may obtain rA (resp. rA).
+attacker2(rA,rA).
+
+6. By 5, the attacker may know rA (resp. rA).
+By 4, the attacker may know empty (resp. empty).
+Using the function commit the attacker may obtain commit(rA,empty) (resp. commit(rA,empty)).
+attacker2(commit(rA,empty),commit(rA,empty)).
+
+7. By 6, the attacker may know commit(rA,empty) (resp. commit(rA,empty)).
+By 3, the attacker may know commit(rA,empty) (resp. commit(rB,empty)).
+We have commit(rA,empty) ≠ commit(rB,empty).
+The attacker tests equality between the two terms he knows, which may allow it to distinguish cases.
+bad.
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skO: skey creating skO_1 at {1}
+
+out(c, ~M) with ~M = spk(skO_1) at {3}
+
+new skG1: exponent creating skG1_1 at {4}
+
+new skGX: exponent creating skGX_1 at {5}
+
+out(c, (~M_1,~M_2)) with ~M_1 = exp(g,skG1_1), ~M_2 = exp(g,skGX_1) at {8}
+
+out(c, (~M_3,~M_4)) with ~M_3 = sign((exp(g,skG1_1),rs(rA,rB),v1),skO_1), ~M_4 = sign((exp(g,skGX_1),rs(rB,rA),v2),skO_1) at {11}
+
+out(c, ~M_5) with ~M_5 = skGX_1 at {12}
+
+new skD: exponent creating skD_1 at {13}
+
+out(c, ~M_6) with ~M_6 = exp(g,skD_1) at {15}
+
+out(c, ~M_7) with ~M_7 = sign((exp(g,skD_1),commit(choice[rA,rB],empty)),skO_1) at {16}
+
+The attacker tests whether
+commit(rA,empty)
+is equal to
+2-proj-2-tuple(getmess(~M_7)) = commit(choice[rA,rB],empty).
+The result in the left-hand side is different from the result in the right-hand side.
+A trace has been found.
+RESULT Observational equivalence cannot be proved.
+Looking for simplified processes ...

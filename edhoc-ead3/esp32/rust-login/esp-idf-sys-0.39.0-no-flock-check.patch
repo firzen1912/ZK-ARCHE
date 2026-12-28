@@ -1,0 +1,11 @@
+diff -ru /home/khang_tran/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-idf-sys-0.39.0/build/libc_items.rs patches/esp-idf-sys/build/libc_items.rs
+--- /home/khang_tran/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/esp-idf-sys-0.39.0/build/libc_items.rs	2006-07-23 18:21:28.000000000 -0700
++++ patches/esp-idf-sys/build/libc_items.rs	2026-12-27 01:19:03.894472509 -0800
+@@ -896,7 +896,6 @@
+     ("fgetpos", "fgetpos"),
+     ("fgets", "fgets"),
+     ("fileno", "fileno"),
+-    ("flock", "flock"),
+     ("fmemopen", "fmemopen"),
+     ("fnmatch", "fnmatch"),
+     ("fopen", "fopen"),

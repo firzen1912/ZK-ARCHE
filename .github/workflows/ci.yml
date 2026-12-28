@@ -20,7 +20,9 @@ env:
 
 jobs:
   rust:
-    name: Rust reference — fmt, check, test, clippy, audit
+    name: Rust reference — fmt, check, test, clippy, audit (legacy, informational)
+    # Legacy v2 lane: kept running for information, not required (the active code is edhoc-ead3/).
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -58,7 +60,9 @@ jobs:
           retention-days: 30
 
   c:
-    name: Constrained C — build, tests, analysis, sanitizers
+    name: Constrained C — build, tests, analysis, sanitizers (legacy, informational)
+    # Legacy v2 lane: kept running for information, not required (the active code is edhoc-ead3/).
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -88,7 +92,9 @@ jobs:
           retention-days: 30
 
   formal:
-    name: Formal assurance — ProVerif 2.05 exact-head gate
+    name: Formal assurance — ProVerif 2.05 exact-head gate (legacy, informational)
+    # Legacy v2 lane: kept running for information, not required (the active code is edhoc-ead3/).
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -120,7 +126,9 @@ jobs:
           retention-days: 90
 
   conformance:
-    name: Cross-language conformance — contracts and vectors
+    name: Cross-language conformance — contracts and vectors (legacy, informational)
+    # Legacy v2 lane: kept running for information, not required (the active code is edhoc-ead3/).
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [rust, c]
@@ -158,21 +166,57 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  edhoc-ead3:
+    name: EDHOC role proof (edhoc-ead3) — fmt, test, clippy, C vectors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          # Pinned to the toolchain the prototype is developed and measured with (new lints in later releases
+          # would otherwise fail -D warnings without any code change).
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.95.0
+
+      - name: Format, test and lint
+        working-directory: edhoc-ead3
+        run: |
+          cargo fmt --check
+          cargo test --release
+          cargo clippy --release --all-targets -p zk-ead3 -- -D warnings
+
+      - name: C port against shared vectors (libsodium)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsodium-dev
+          make -C edhoc-ead3/esp32/c/host_test test
+
   ci-complete:
     name: CI complete — required capability gate
     runs-on: ubuntu-24.04
-    needs: [rust, c, formal, conformance]
+    needs: [edhoc-ead3, rust, c, formal, conformance]
     if: ${{ always() }}
     steps:
       - name: Check required capability jobs
         env:
+          EDHOC_EAD3_RESULT: ${{ needs.edhoc-ead3.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           C_RESULT: ${{ needs.c.result }}
           FORMAL_RESULT: ${{ needs.formal.result }}
           CONFORMANCE_RESULT: ${{ needs.conformance.result }}
         run: |
           status=0
+          # Required: the active code. Legacy lanes are reported only.
           for lane in RUST C FORMAL CONFORMANCE; do
+            result_var="${lane}_RESULT"
+            echo "legacy ${lane,,} lane (informational): ${!result_var}"
+          done
+          for lane in EDHOC_EAD3; do
             result_var="${lane}_RESULT"
             result="${!result_var}"
             if [ "$result" != "success" ]; then
@@ -183,4 +227,4 @@ jobs:
           if [ "$status" -ne 0 ]; then
             exit "$status"
           fi
-          echo "All required ZK-ARCHE capability lanes passed."
+          echo "Required lane (edhoc-ead3) passed."

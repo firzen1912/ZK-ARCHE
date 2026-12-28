@@ -1013,7 +1013,7 @@ fn invalid_encodings_are_rejected() {
     }
     for extra in 1..=8 {
         let mut b = good_pol.clone();
-        b.extend(std::iter::repeat(0u8).take(extra));
+        b.extend(std::iter::repeat_n(0u8, extra));
         bodies.push(b);
     }
     let mut t = Tally::default();
@@ -1058,7 +1058,7 @@ fn invalid_encodings_are_rejected() {
     }
     for extra in 1..=8 {
         let mut b = good.clone();
-        b.extend(std::iter::repeat(0u8).take(extra));
+        b.extend(std::iter::repeat_n(0u8, extra));
         bodies.push(b);
     }
     let mut t = Tally::default();
@@ -1086,7 +1086,7 @@ fn invalid_encodings_are_rejected() {
     }
     for extra in 1..=8 {
         let mut b = good_rl.clone();
-        b.extend(std::iter::repeat(0u8).take(extra));
+        b.extend(std::iter::repeat_n(0u8, extra));
         bodies.push(b);
     }
     let mut t = Tally::default();
