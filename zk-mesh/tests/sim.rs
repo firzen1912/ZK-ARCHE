@@ -1,0 +1,133 @@
+use std::time::Duration;
+use zk_mesh::sim::{run, Scenario, SimConfig};
+
+fn cfg(s: Scenario, secs: u64) -> SimConfig {
+    let mut c = SimConfig::new(8, 3, Duration::from_secs(secs), s);
+    c.timing.period = 3;
+    c.timing.window = 6;
+    c.gossip_every = Duration::from_millis(500);
+    c.rate_per_ip = 20.0;
+    c.fault_at = Duration::from_secs(secs / 3);
+    c
+}
+
+#[test]
+fn baseline_all_trusted_full_coverage() {
+    let r = run(&cfg(Scenario::Baseline, 12)).unwrap();
+    assert_eq!(r.status.get("Trusted"), Some(&8), "{r:?}");
+    assert_eq!(r.coverage, (3, 3));
+    assert_eq!(r.genuine_failed, 0);
+}
+
+#[test]
+#[ignore]
+fn fake_device_never_admitted() {
+    let r = run(&cfg(Scenario::Fake, 15)).unwrap();
+    assert_eq!(r.attacker_accepted, 0);
+    assert!(r.detected_ms.is_some());
+    assert_eq!(r.status.get("Trusted"), Some(&8));
+}
+
+#[test]
+#[ignore]
+fn replay_rejected() {
+    let r = run(&cfg(Scenario::Replay, 15)).unwrap();
+    assert_eq!(r.attacker_accepted, 0);
+}
+
+#[test]
+#[ignore]
+fn revoked_device_quarantined_never_trusted() {
+    let r = run(&cfg(Scenario::Revoked, 15)).unwrap();
+    check_network(&r, 2);
+    assert!(r
+        .logins
+        .iter()
+        .filter(|l| l.role == "revoked")
+        .all(|l| !l.ok));
+    assert!(r.detected_ms.is_some(), "{r:?}");
+    assert_eq!(r.status.get("Trusted"), Some(&7));
+}
+
+#[test]
+#[ignore]
+fn clone_alarm_raised() {
+    let r = run(&cfg(Scenario::Clone, 18)).unwrap();
+    assert!(r.detected_ms.is_some(), "{r:?}");
+}
+
+#[test]
+#[ignore]
+fn silent_device_quarantined_within_bound() {
+    let c = cfg(Scenario::Silent, 30);
+    let r = run(&c).unwrap();
+    let bound =
+        (c.timing.period + c.timing.window) * 1000 + 2 * c.gossip_every.as_millis() as u64 + 2000;
+    check_network(&r, c.k);
+    let q = r.quarantined_ms.expect("network-wide quarantine") as u64;
+    assert!(q <= bound, "quarantined after {q} ms, bound {bound} ms");
+}
+
+#[test]
+#[ignore]
+fn verifier_down_degraded_coverage_no_lockout() {
+    let r = run(&cfg(Scenario::VerifierDown, 18)).unwrap();
+    assert_eq!(r.coverage, (2, 3));
+    assert_eq!(r.status.get("Trusted"), Some(&8));
+}
+
+#[test]
+#[ignore]
+fn flood_contained() {
+    let mut c = cfg(Scenario::Flood, 15);
+    c.rate_per_ip = 2.0;
+    let r = run(&c).unwrap();
+    assert!(r.rate_limited > 0);
+    assert_eq!(r.status.get("Trusted"), Some(&8), "{r:?}");
+}
+
+#[test]
+fn output_error_reaches_caller() {
+    let mut c = SimConfig::new(0, 1, Duration::ZERO, Scenario::Baseline);
+    c.gossip_every = Duration::from_millis(50);
+    c.out = Some("Cargo.toml".into());
+    assert!(run(&c).is_err());
+}
+
+#[test]
+fn revoked_logins_observe_refusal() {
+    let mut c = cfg(Scenario::Revoked, 1);
+    c.devices = 1;
+    let r = run(&c).unwrap();
+    assert_eq!(r.logins.len(), 3);
+    assert!(r.logins.iter().all(|l| !l.ok));
+    assert_eq!(r.attacker_accepted, 0);
+}
+
+fn check_network(r: &zk_mesh::sim::SimResult, k: usize) {
+    let at = r.fault_t_ms + r.quarantined_ms.unwrap();
+    let poll = r
+        .events
+        .iter()
+        .find(|e| e.kind == "network_quarantined")
+        .expect("observed view");
+    assert_eq!(poll.t_ms, at);
+    let witnesses: std::collections::HashSet<_> = r
+        .events
+        .iter()
+        .filter(|e| e.kind == "quarantined" && e.pseudonym == poll.pseudonym && e.t_ms <= at)
+        .map(|e| &e.verifier)
+        .collect();
+    assert!(witnesses.len() >= k);
+    assert_eq!(r.status.get("Quarantined"), Some(&1));
+}
+
+#[test]
+fn network_quarantine_waits_for_gossip() {
+    let mut c = cfg(Scenario::Revoked, 2);
+    c.devices = 1;
+    c.gossip_every = Duration::from_millis(800);
+    let r = run(&c).unwrap();
+    assert!(r.quarantined_ms.unwrap() >= 600);
+    check_network(&r, c.k);
+}
