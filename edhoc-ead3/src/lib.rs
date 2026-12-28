@@ -3,5 +3,6 @@
 
 pub mod flow;
 pub mod owner;
+pub mod pq;
 pub mod role_proof;
 pub mod testkeys;

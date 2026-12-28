@@ -7,6 +7,7 @@
 //! (`role: None` / `policy: None`) as the plain-EDHOC baseline.
 
 use crate::owner::{self, DeviceRecord, OwnerError, OwnerId, OwnerPublic, Policy, RevocationList};
+use crate::pq;
 use crate::role_proof::{self, ProofContext, ProofError, RoleSecret};
 use curve25519_dalek::ristretto::RistrettoPoint;
 use lakers::{
@@ -269,7 +270,7 @@ impl VersionStore {
     }
 
     pub fn from_bytes(b: &[u8]) -> Result<Self, FlowError> {
-        if b.len() % 24 != 0 {
+        if !b.len().is_multiple_of(24) {
             return Err(FlowError::Rejected("version store length"));
         }
         let mut seen = HashMap::new();
@@ -526,6 +527,15 @@ pub fn run_initiator_session(
     cfg: &InitiatorConfig,
     versions: &mut VersionStore,
 ) -> Result<(InitiatorReport, DeviceSession), FlowError> {
+    initiator_inner(ch, cfg, versions, None)
+}
+
+pub(crate) fn initiator_inner(
+    ch: &mut impl Channel,
+    cfg: &InitiatorConfig,
+    versions: &mut VersionStore,
+    mut pq: Option<&mut pq::Exchange>,
+) -> Result<(InitiatorReport, DeviceSession), FlowError> {
     let start = Instant::now();
     let mut rep = InitiatorReport::default();
     let cred_i = Credential::parse_ccs(&cfg.cred_i).map_err(edhoc("parse CRED_I"))?;
@@ -569,7 +579,14 @@ pub fn run_initiator_session(
         (Some(claim), Some(item)) => {
             let t = Instant::now();
             rep.ead2_len = ead_len(item);
-            let wire = decode_ead2(item)?;
+            let mut wire = if pq.is_some() {
+                decode_ead(pq::OFFER_LABEL, item)?
+            } else {
+                decode_ead2(item)?
+            };
+            if let Some(x) = &mut pq {
+                x.split_offer(&mut wire)?;
+            }
             let p = Policy::verify(&claim.owner, &wire)?;
             rep.policy_check = t.elapsed();
             Some(p)
@@ -600,14 +617,30 @@ pub fn run_initiator_session(
             rep.n_roles = p.roles.len();
             let t = Instant::now();
             let sid = role_proof::session_id(m1.as_slice(), &m2_raw);
+            let sid = if let Some(x) = &mut pq {
+                x.encapsulate()?;
+                x.proof_sid(sid)
+            } else {
+                sid
+            };
             let ctx = ProofContext {
                 session_id: &sid,
                 device_cred: &cfg.cred_i,
             };
             // Refuses (nothing sent) if the role isn't in the set.
-            let proof =
-                role_proof::prove(&mut OsRng, &p.roles, &claim.secret, &claim.commitment, &ctx)?;
-            let item = encode_ead3(&proof)?;
+            let item = if let Some(x) = &pq {
+                let proof = pq::prove(&p.roles, &claim.secret, &claim.commitment, &ctx)?;
+                encode_ead(pq::RESPONSE_LABEL, &x.response(&proof))?
+            } else {
+                let proof = role_proof::prove(
+                    &mut OsRng,
+                    &p.roles,
+                    &claim.secret,
+                    &claim.commitment,
+                    &ctx,
+                )?;
+                encode_ead3(&proof)?
+            };
             rep.prove = t.elapsed();
             rep.ead3_len = ead_len(&item);
             Some(item)
@@ -632,8 +665,14 @@ pub fn run_initiator_session(
     if ead_4.is_some() {
         return Err(FlowError::Rejected("unexpected EAD_4"));
     }
-    let exp = done.edhoc_exporter(0, &[], 16);
-    rep.exporter.copy_from_slice(&exp[..16]);
+    if let Some(x) = pq {
+        let mut exp = done.edhoc_exporter(pq::EXPORT_LABEL, pq::EXPORT_CONTEXT, 32);
+        x.finish(&exp[..32]);
+        wipe(&mut exp);
+    } else {
+        let exp = done.edhoc_exporter(0, &[], 16);
+        rep.exporter.copy_from_slice(&exp[..16]);
+    }
     rep.total = start.elapsed();
     let session = DeviceSession {
         keys: ReproofKeys::derive(|label, ctx, len| done.edhoc_exporter(label, ctx, len)),
@@ -658,6 +697,14 @@ pub fn run_responder_session(
     ch: &mut impl Channel,
     cfg: &ResponderConfig,
 ) -> Result<(ResponderReport, GatewaySession), FlowError> {
+    responder_inner(ch, cfg, None)
+}
+
+pub(crate) fn responder_inner(
+    ch: &mut impl Channel,
+    cfg: &ResponderConfig,
+    mut pq: Option<&mut pq::Exchange>,
+) -> Result<(ResponderReport, GatewaySession), FlowError> {
     let m1_raw = ch.recv()?;
     // Timed from the first message, like the initiator's clock starts before sending it.
     let start = Instant::now();
@@ -673,7 +720,11 @@ pub fn run_responder_session(
             if gp.policy.not_after < now {
                 return Err(FlowError::Rejected("policy expired"));
             }
-            let item = encode_ead2(&gp.wire)?;
+            let item = if let Some(x) = &mut pq {
+                encode_ead(pq::OFFER_LABEL, &x.offer(&gp.wire))?
+            } else {
+                encode_ead2(&gp.wire)?
+            };
             rep.ead2_len = ead_len(&item);
             Some(item)
         }
@@ -710,7 +761,12 @@ pub fn run_responder_session(
     rep.msg_len[2] = m3_raw.len();
     // Bounded before lakers sees it: lakers copies EAD_3 into fixed buffers.
     let n_roles = cfg.policy.as_ref().map_or(0, |p| p.policy.roles.len());
-    if m3_raw.len() > max_message_3(n_roles) {
+    let limit = if pq.is_some() {
+        pq::max_m3(n_roles)
+    } else {
+        max_message_3(n_roles)
+    };
+    if m3_raw.len() > limit {
         return Err(FlowError::Rejected("message_3 too long"));
     }
     let m3 = EdhocMessageBuffer::new_from_slice(&m3_raw).map_err(edhoc("message_3 buffer"))?;
@@ -762,7 +818,11 @@ pub fn run_responder_session(
         (Some(_), None) => return Err(FlowError::Rejected("missing role proof")),
         (Some(gp), Some(item)) => {
             let t = Instant::now();
-            let proof = decode_ead3(item)?;
+            let mut proof = if pq.is_some() {
+                decode_ead(pq::RESPONSE_LABEL, item)?
+            } else {
+                decode_ead3(item)?
+            };
             rep.ead3_len = ead_len(item);
             let rec = entry
                 .record
@@ -772,11 +832,21 @@ pub fn run_responder_session(
                 return Err(FlowError::Rejected("device of another owner"));
             }
             let sid = role_proof::session_id(&m1_raw, m2.as_slice());
+            let sid = if let Some(x) = &mut pq {
+                x.decapsulate(&mut proof, n_roles)?;
+                x.proof_sid(sid)
+            } else {
+                sid
+            };
             let ctx = ProofContext {
                 session_id: &sid,
                 device_cred: &entry.cred_i,
             };
-            role_proof::verify(&gp.policy.roles, &rec.commitment, &ctx, &proof)?;
+            if pq.is_some() {
+                pq::verify(&gp.policy.roles, &rec.commitment, &ctx, &proof)?;
+            } else {
+                role_proof::verify(&gp.policy.roles, &rec.commitment, &ctx, &proof)?;
+            }
             rep.verify = t.elapsed();
         }
     }
@@ -786,8 +856,14 @@ pub fn run_responder_session(
         .map_err(edhoc("message_4"))?;
     ch.send(m4.as_slice())?;
     rep.msg_len[3] = m4.len;
-    let exp = done.edhoc_exporter(0, &[], 16);
-    rep.exporter.copy_from_slice(&exp[..16]);
+    if let Some(x) = pq {
+        let mut exp = done.edhoc_exporter(pq::EXPORT_LABEL, pq::EXPORT_CONTEXT, 32);
+        x.finish(&exp[..32]);
+        wipe(&mut exp);
+    } else {
+        let exp = done.edhoc_exporter(0, &[], 16);
+        rep.exporter.copy_from_slice(&exp[..16]);
+    }
     rep.total = start.elapsed();
     let role = match (&cfg.policy, &entry.record) {
         (Some(gp), Some(rec)) => Some(GatewayRole {
@@ -866,7 +942,7 @@ fn tag_ok(expected: &[u8; 32], got: &[u8]) -> bool {
 
 /// Overwrites `buf` with zeros in a way the compiler won't drop (best effort; no `zeroize`
 /// crate, which is not a direct dependency).
-fn wipe(buf: &mut [u8]) {
+pub(crate) fn wipe(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: `b` is a valid, aligned &mut u8.
         unsafe { std::ptr::write_volatile(b, 0) };
