@@ -1,0 +1,35 @@
+[package]
+name = "zk-mesh"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Exploration prototype: anonymous continuous device authentication over EDHOC with BBS pseudonyms"
+publish = false
+
+# Standalone package: not part of any parent workspace.
+[workspace]
+
+[dependencies]
+lora-link = { path = "../radios/lora-link" }
+zk-ead3 = { path = "../edhoc-ead3" }
+zkryptium = { version = "=0.9.0", default-features = false, features = ["bbsplus", "bbsplus_nym"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+rand = "0.8"
+thiserror = "1"
+socket2 = "0.6"
+bls12_381_plus = "0.10.0"
+lakers = { version = "0.8", default-features = false }
+lakers-shared = { version = "0.8", features = ["zk_ead3_large"] }
+lakers-crypto-rustcrypto = "0.8"
+p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "rand_core", "zeroize", "fast"] }
+
+[patch.crates-io]
+# Same patched lakers as edhoc-ead3 (long EDHOC messages), see ../edhoc-ead3/README.md.
+lakers = { path = "../edhoc-ead3/vendor/lakers" }
+lakers-shared = { path = "../edhoc-ead3/vendor/lakers-shared" }
+
+[profile.release]
+opt-level = 3

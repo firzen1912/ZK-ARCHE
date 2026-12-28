@@ -1,0 +1,14 @@
+[package]
+name = "lora-link"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Reliable byte pipe over a lossy packet radio (LoRa): fragments, stop-and-wait ARQ, duplicate suppression"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+rand = "0.8"
