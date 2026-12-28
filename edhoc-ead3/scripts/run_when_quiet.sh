@@ -16,12 +16,19 @@ wait_quiet() {
 cargo build --release --quiet 2>/dev/null
 jobs=("pi5 0" "pi5 2" "pi5 4" "gateway")
 [ -f "$HOME/.config/zkarche/wifi.env" ] && jobs+=("esp32 0" "esp32 2" "esp32 4")
+# Pi 3B+ degraded-power logins only on request (ONLY=pi3).
+[ "${ONLY:-}" = pi3 ] && jobs+=("pi3 0" "pi3 2" "pi3 4")
+# ONLY=pi5|esp32|gateway restricts the run to one kind of job (e.g. ONLY=pi5 while the ESP32 has no Wi-Fi).
+if [ -n "${ONLY:-}" ]; then
+  mapfile -t jobs < <(printf '%s\n' "${jobs[@]}" | awk -v k="$ONLY" '$1 == k')
+fi
 mapfile -t order < <(printf '%s\n' "${jobs[@]}" | shuf)
 for j in "${order[@]}"; do
   wait_quiet
   set -- $j
   case $1 in
     pi5)  python3 -I scripts/run_login_campaign.py pi5 --roles "$2" --runs 1000 2>&1 | tail -2 ;;
+    pi3)  python3 -I scripts/run_login_campaign.py pi3 --roles "$2" --runs 1000 2>&1 | tail -2 ;;
     esp32) ( . ~/export-esp.sh >/dev/null 2>&1; python3 -I scripts/run_login_campaign.py esp32 --roles "$2" --runs 100 2>&1 | tail -2 ) ;;
     gateway) OUT=results/gateway/$(date +%Y%m%d_%H%M%S); mkdir -p "$OUT"; cp scripts/gateway_bench.sh "$OUT/run.sh"; bash "$OUT/run.sh" "$OUT" && echo "gateway: $OUT" ;;
   esac

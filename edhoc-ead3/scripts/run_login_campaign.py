@@ -27,12 +27,19 @@ SRC = os.path.join(SNAP, "src")
 ZKEAD = os.path.join(SNAP, "target/release/zkead")
 GATEWAY_IP = "10.0.4.91"
 PI = "khang@10.0.4.102"
+# Raspberry Pi 3B+ (degraded-power experiment: its supply under-volts; every run records the throttle flags).
+PI3 = "khang@10.0.4.101"
 PI_DIR = "zk-ead3-login"  # separate checkout on the Pi, so other experiments' copy is untouched
 SSH = ["ssh", "-i", os.path.expanduser("~/.ssh/id_ed25519_zkpi"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
 SCP = ["scp", "-q", "-i", os.path.expanduser("~/.ssh/id_ed25519_zkpi"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
 FW_DIR = os.path.join(ROOT, "esp32/rust-login")
 ELF = os.path.join(FW_DIR, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login")
 MAP = os.path.join(FW_DIR, "target/zk-ead3-esp32-login.map")
+# E3r: Bluetooth LE firmware and the host bridge (docs/radio-comparison.md).
+FW_DIR_BLE = os.path.join(ROOT, "esp32/rust-login-ble")
+ELF_BLE = os.path.join(FW_DIR_BLE, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login-ble")
+MAP_BLE = os.path.join(FW_DIR_BLE, "target/zk-ead3-esp32-login-ble.map")
+BRIDGE_PY = os.path.join(ROOT, ".venv-ble/bin/python")
 ROLE = 2
 
 
@@ -57,6 +64,17 @@ def sources_sha(root=None):
 def testkey(name):
     s = open(os.path.join(SRC, "src/testkeys.rs")).read()
     return bytes.fromhex(re.search(r'pub const %s: &str = "([0-9A-Fa-f]+)"' % name, s).group(1))
+
+
+def prepare_pi3():
+    """Build zkead on the Pi 3B+ from the same frozen snapshot the gateway and Pi 5 use."""
+    rs = ["rsync", "-a", "--delete", "--exclude", "/target", "-e", " ".join(SSH)]
+    subprocess.run(rs + [SRC + "/", f"{PI3}:{PI_DIR}/"], check=True)
+    subprocess.run(SSH + [PI3, f"bash -lc '. ~/.cargo/env 2>/dev/null; cd {PI_DIR} && cargo build --release --bin zkead'"], check=True)
+    sha = sh(SSH + [PI3, f"sha256sum {PI_DIR}/target/release/zkead"]).split()[0]
+    with open(os.path.join(SNAP, "SNAPSHOT_INFO"), "a") as f:
+        f.write(f"pi3_zkead_sha256={sha}\n")
+    print(f"pi3 zkead {sha}")
 
 
 def prepare():
@@ -90,17 +108,24 @@ def free_port():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("device", choices=["esp32", "pi5", "prepare"])
+    ap.add_argument("device", choices=["esp32", "esp32-ble", "pi5", "pi3", "prepare", "prepare-pi3"])
     ap.add_argument("--roles", type=int, default=0, help="2, 4, ... or 0 for plain EDHOC")
     ap.add_argument("--runs", type=int)
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--port", default="/dev/ttyACM0")
     a = ap.parse_args()
+    global PI
     if a.device == "prepare":
         return prepare()
-    runs = a.runs or (100 if a.device == "esp32" else 1000)
+    if a.device == "prepare-pi3":
+        return prepare_pi3()
+    if a.device == "pi3":
+        PI = PI3
+    ble = a.device == "esp32-ble"
+    fw_dir, elf, mapf = (FW_DIR_BLE, ELF_BLE, MAP_BLE) if ble else (FW_DIR, ELF, MAP)
+    runs = a.runs or (300 if ble else 100 if a.device == "esp32" else 1000)
     kind = f"roles{a.roles}" if a.roles else "plain"
-    name = f"{a.device}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = f"{a.device.replace('-', '')}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = os.path.join(ROOT, "results/login", name)
     for d in ("owner", "gateway", "device"):
         os.makedirs(os.path.join(out, d))
@@ -109,7 +134,7 @@ def main():
             f"gateway={GATEWAY_IP} host={socket.gethostname()} zkead_sha256={sha256(ZKEAD)}",
             f"sources_sha256={sources_sha()} (frozen snapshot used by the gateway and the Pi 5)",
             "snapshot_info=" + open(os.path.join(SNAP, "SNAPSHOT_INFO")).read().strip().replace("\n", " "),
-            "gateway_link=wifi (wlp3s0)",
+            "gateway_link=" + ("ble via laptop bridge (hci0, scripts/ble_bridge.py) to zkead serve on 127.0.0.1" if ble else "wifi (wlp3s0)"),
             "server_rows_note=server.csv run 0..warmup-1 are the warm-up logins",
             "credentials=RFC 9529 test keys (public; measurement only)",
             "host_shared=yes (other heavy jobs running; see load averages)"]
@@ -132,28 +157,29 @@ def main():
 
     port = free_port()
     total = a.warmup + runs
+    gw_ip = "127.0.0.1" if ble else GATEWAY_IP
     open(os.path.join(dev, "config.txt"), "w").write(
-        f"gateway={GATEWAY_IP}:{port}\nruns={runs}\nwarmup={a.warmup}\ncampaign={name}\n")
+        f"gateway={gw_ip}:{port}\nruns={runs}\nwarmup={a.warmup}\ncampaign={name}\n")
 
     fw = []
-    if a.device == "esp32":
+    if a.device in ("esp32", "esp32-ble"):
         # Build first (the gateway isn't running yet), so build time never counts against a login.
         env = dict(os.environ, ZKLOGIN_DEVICE_DIR=dev)
         env.pop("ZKLOGIN_WIFI_ENV", None)
-        b = subprocess.run(["cargo", "build", "--release"], cwd=FW_DIR, env=env, text=True, capture_output=True)
+        b = subprocess.run(["cargo", "build", "--release"], cwd=fw_dir, env=env, text=True, capture_output=True)
         if b.returncode:
             sys.exit("firmware build failed:\n" + b.stderr[-3000:])
         img = os.path.join(out, "device", "app.bin")
-        fw.append(sh(["espflash", "save-image", "--chip", "esp32s3", ELF, img]))
+        fw.append(sh(["espflash", "save-image", "--chip", "esp32s3", elf, img]))
         fw.append(f"app_image_bytes={os.path.getsize(img)}")
-        fw.append(f"elf_sha256={sha256(ELF)}")
-        fw.append(sh(["xtensa-esp32s3-elf-size", "-A", ELF]))
+        fw.append(f"elf_sha256={sha256(elf)}")
+        fw.append(sh(["xtensa-esp32s3-elf-size", "-A", elf]))
         py = os.path.expanduser("~/.espressif/python_env/idf5.5_py3.12_env/bin/python")
         for extra in ([], ["--archives"]):
-            r = subprocess.run([py, "-m", "esp_idf_size", "--target", "esp32s3", *extra, MAP], text=True, capture_output=True)
+            r = subprocess.run([py, "-m", "esp_idf_size", "--target", "esp32s3", *extra, mapf], text=True, capture_output=True)
             fw.append(r.stdout + r.stderr)
         open(os.path.join(out, "firmware_size.txt"), "w").write("\n".join(fw) + "\n")
-        meta.append(f"elf_sha256={sha256(ELF)}")
+        meta.append(f"elf_sha256={sha256(elf)}")
         meta.append(f"firmware_built_from=live zk-ead3 tree, sources_sha256={sources_sha(ROOT)}")
     else:
         sh(SSH + [PI, f"rm -rf ~/zklogin/{name} && mkdir -p ~/zklogin/{name}"])
@@ -177,10 +203,15 @@ def main():
     time.sleep(1)
     if serve.poll() is not None:
         sys.exit("zkead serve exited at start; see gateway/serve.log")
+    bridge = None
+    if ble:
+        bridge = subprocess.Popen([BRIDGE_PY, os.path.join(ROOT, "scripts/ble_bridge.py"), "--gateway", f"127.0.0.1:{port}",
+                                   "--log", os.path.join(out, "gateway", "bridge.log")],
+                                  stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "gateway", "bridge.err"), "w"))
     meta.append(f"serve_port={port} date_start={datetime.datetime.now().isoformat()}")
 
     ok = True
-    if a.device == "pi5":
+    if a.device in ("pi5", "pi3"):
         cl = [f"./{PI_DIR}/target/release/zkead", "connect", f"{GATEWAY_IP}:{port}"]
         if a.roles:
             cl += ["--owner-pub", f"zklogin/{name}/owner.pub", "--secret", f"zklogin/{name}/dev.secret"]
@@ -196,7 +227,7 @@ def main():
             "temp_after=$(vcgencmd measure_temp) uptime_after=$(uptime)'"]).strip())
     else:
         import serial  # pyserial
-        subprocess.run(["espflash", "flash", "--port", a.port, ELF], check=True, capture_output=True)
+        subprocess.run(["espflash", "flash", "--port", a.port, elf], check=True, capture_output=True)
         dmeta, rows, started = [], [], False
         deadline = time.time() + 600 + 5 * total
         with serial.Serial(a.port, 115200, timeout=5) as s:
@@ -220,6 +251,16 @@ def main():
             ok = False
             meta.append(f"INCOMPLETE: {max(len(rows) - 1, 0)} device rows before timeout")
 
+    if bridge:
+        bridge.terminate()
+        try:
+            bridge.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            bridge.kill()
+        try:
+            meta.append("bridge_log_head=" + " | ".join(open(os.path.join(out, "gateway", "bridge.log")).read().splitlines()[:3]))
+        except OSError:
+            meta.append("bridge_log_head=missing")
     try:
         serve.wait(timeout=60)
     except subprocess.TimeoutExpired:
