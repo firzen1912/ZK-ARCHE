@@ -1,0 +1,105 @@
+(* ZK-ARCHE secure-association admission symbolic model.
+   Scope: the wire-neutral CORE/LINK postcondition in
+   spec/core-association-admission.md. This model is non-normative and models
+   only decision composition after owning AUTH/TRUST/LINK/BIND/lifecycle
+   subsystems have produced authoritative facts. It does not model
+   cryptographic proof soundness, parser correctness, revocation distribution,
+   persistence physics, key erasure, transport security, or memory safety. *)
+
+free c: channel.
+free cmd_establish: bitstring.
+free cmd_trust_mutation: bitstring.
+free cmd_auth_incomplete: bitstring.
+free cmd_trust_record_missing: bitstring.
+free cmd_authorization_missing_compound: bitstring.
+free cmd_revoked: bitstring.
+free cmd_other_failure: bitstring.
+
+type evaluation.
+set preciseActions = true.
+
+event AuthComplete(evaluation).
+event AuthIncomplete(evaluation).
+event PreexistingTrustRecord(evaluation).
+event TrustRecordMissing(evaluation).
+event AuthorizationPresent(evaluation).
+event AuthorizationMissing(evaluation).
+event AuthorizationFresh(evaluation).
+event AuthorizationGenerationBound(evaluation).
+event AuthorizationGenerationCurrent(evaluation).
+event RevocationCurrent(evaluation).
+event HolderNotRevoked(evaluation).
+event LineageCurrent(evaluation).
+event ReplayContinuityCurrent(evaluation).
+event RestartContinuityCurrent(evaluation).
+event UsageCounterContinuityCurrent(evaluation).
+event BindingSatisfied(evaluation).
+event RollbackClear(evaluation).
+event TrustMutationRequested(evaluation).
+event ExplicitRevocationObserved(evaluation).
+event AssociationRejected(evaluation).
+event AssociationEstablished(evaluation).
+
+query e:evaluation; event(AssociationEstablished(e)) ==> event(AuthComplete(e)).
+query e:evaluation; event(AssociationEstablished(e)) && event(AuthIncomplete(e)) ==> false.
+query e:evaluation; event(AssociationEstablished(e)) ==> event(PreexistingTrustRecord(e)).
+query e:evaluation; event(AssociationEstablished(e)) && event(TrustRecordMissing(e)) ==> false.
+query e:evaluation; event(AssociationEstablished(e)) ==> event(AuthorizationPresent(e)).
+query e:evaluation; event(AssociationEstablished(e)) && event(AuthorizationMissing(e)) ==> false.
+query e:evaluation; event(AssociationEstablished(e)) ==> event(AuthorizationFresh(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(AuthorizationGenerationBound(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(AuthorizationGenerationCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(RevocationCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(HolderNotRevoked(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(LineageCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(ReplayContinuityCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(RestartContinuityCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(UsageCounterContinuityCurrent(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(BindingSatisfied(e)).
+query e:evaluation; event(AssociationEstablished(e)) ==> event(RollbackClear(e)).
+query e:evaluation; event(AssociationEstablished(e)) && event(TrustMutationRequested(e)) ==> false.
+query e:evaluation; event(AssociationEstablished(e)) && event(ExplicitRevocationObserved(e)) ==> false.
+
+let AdmissionEvaluation(e:evaluation) =
+  in(c, command:bitstring);
+  if command = cmd_establish then
+    event AuthComplete(e);
+    event PreexistingTrustRecord(e);
+    event AuthorizationPresent(e);
+    event AuthorizationFresh(e);
+    event AuthorizationGenerationBound(e);
+    event AuthorizationGenerationCurrent(e);
+    event RevocationCurrent(e);
+    event HolderNotRevoked(e);
+    event LineageCurrent(e);
+    event ReplayContinuityCurrent(e);
+    event RestartContinuityCurrent(e);
+    event UsageCounterContinuityCurrent(e);
+    event BindingSatisfied(e);
+    event RollbackClear(e);
+    event AssociationEstablished(e)
+  else if command = cmd_trust_mutation then
+    event TrustMutationRequested(e);
+    event AssociationRejected(e)
+  else if command = cmd_auth_incomplete then
+    event AuthIncomplete(e);
+    event AssociationRejected(e)
+  else if command = cmd_trust_record_missing then
+    event TrustRecordMissing(e);
+    event AssociationRejected(e)
+  (* Mirrors ASC4-004's decisive missing-authorization condition together with
+     a representative downstream unsafe fact. Deterministic reason precedence
+     remains a classifier/corpus property outside this symbolic abstraction. *)
+  else if command = cmd_authorization_missing_compound then
+    event AuthComplete(e);
+    event PreexistingTrustRecord(e);
+    event AuthorizationMissing(e);
+    event ExplicitRevocationObserved(e);
+    event AssociationRejected(e)
+  else if command = cmd_revoked then
+    event ExplicitRevocationObserved(e);
+    event AssociationRejected(e)
+  else if command = cmd_other_failure then
+    event AssociationRejected(e).
+
+process !(new e:evaluation; AdmissionEvaluation(e))

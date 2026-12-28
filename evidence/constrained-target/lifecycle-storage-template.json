@@ -1,0 +1,116 @@
+{
+  "schema": "ZKARCHE-CONSTRAINED-LIFECYCLE-STORAGE/6",
+  "evidence_status": "unmeasured",
+  "physical_target_executed": false,
+  "restart_test_executed": false,
+  "rollback_test_executed": false,
+  "entropy_path_exercised": false,
+  "key_storage_path_exercised": false,
+  "revocation_reconciliation_test_executed": false,
+  "revocation_restart_test_executed": false,
+  "revocation_rollback_test_executed": false,
+  "revocation_power_loss_test_executed": false,
+  "authorization_generation_test_executed": false,
+  "authorization_generation_restart_test_executed": false,
+  "authorization_generation_rollback_test_executed": false,
+  "authorization_generation_power_loss_test_executed": false,
+  "enrollment_replay_test_executed": false,
+  "enrollment_restart_test_executed": false,
+  "enrollment_rollback_test_executed": false,
+  "enrollment_power_loss_test_executed": false,
+  "target": {
+    "family": "",
+    "board": "",
+    "board_revision": ""
+  },
+  "implementation": {
+    "commit_sha": "",
+    "lane": ""
+  },
+  "toolchain": {
+    "compiler": "",
+    "compiler_version": "",
+    "build_profile": ""
+  },
+  "crypto_execution": {
+    "library": "",
+    "library_version": "",
+    "accelerator_path": "",
+    "software_fallback": ""
+  },
+  "entropy": {
+    "source": "",
+    "health_test_posture": "",
+    "drbg": "",
+    "reseed_policy": ""
+  },
+  "rng_adapter": {
+    "interface": "",
+    "max_request_bytes": null
+  },
+  "key_storage": {
+    "representation": "",
+    "location": "",
+    "zeroization_posture": ""
+  },
+  "boot_debug": {
+    "secure_boot_state": "",
+    "debug_state": ""
+  },
+  "storage": {
+    "backend": "",
+    "persistence_medium": "",
+    "atomic_update_strategy": "",
+    "monotonic_freshness_source": "",
+    "rollback_detection": "",
+    "power_loss_model": "",
+    "revocation_view_record_format": "",
+    "revocation_view_scope": "",
+    "revocation_view_atomicity": "",
+    "revocation_view_restart_policy": "",
+    "revocation_view_rollback_policy": "",
+    "revocation_reconciliation_policy": "",
+    "authorization_generation_record_format": "",
+    "authorization_generation_source": "",
+    "authorization_generation_atomicity": "",
+    "authorization_generation_restart_policy": "",
+    "authorization_generation_rollback_policy": "",
+    "enrollment_replay_record_format": "",
+    "enrollment_replay_scope": "",
+    "enrollment_replay_atomicity": "",
+    "enrollment_replay_restart_policy": "",
+    "enrollment_replay_rollback_policy": ""
+  },
+  "transport": {
+    "kind": "",
+    "mtu_bytes": null,
+    "reliability": ""
+  },
+  "observations": {
+    "wire_bytes_auth_exchange": null,
+    "stack_high_water_bytes": null,
+    "heap_peak_bytes": null,
+    "static_ram_bytes": null,
+    "flash_text_rodata_bytes": null,
+    "persistent_state_bytes": null,
+    "revocation_view_bytes": null,
+    "revocation_view_capacity_entries": null,
+    "revocation_reconciliation_scratch_bytes": null,
+    "revocation_update_payload_max_bytes": null,
+    "authorization_view_bytes": null,
+    "authorization_generation_state_bytes": null,
+    "enrollment_replay_state_bytes": null,
+    "enrollment_replay_capacity_entries": null,
+    "auth_latency_us": null,
+    "update_latency_us": null,
+    "restart_recovery_us": null,
+    "revocation_full_apply_latency_us": null,
+    "revocation_diff_apply_latency_us": null,
+    "authorization_generation_update_latency_us": null,
+    "enrollment_consume_latency_us": null,
+    "enrollment_nonce_generation_us": null,
+    "bytes_written_per_update": null,
+    "revocation_bytes_written_per_update": null
+  },
+  "notes": "Template only; no physical-target measurement, restart/rollback result, per-domain revocation/authorization/enrollment restart or rollback result, persistence/power-loss result, entropy-path evidence, or key-storage evidence is claimed."
+}
