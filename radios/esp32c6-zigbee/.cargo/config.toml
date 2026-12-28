@@ -1,0 +1,20 @@
+[build]
+target = "riscv32imac-esp-espidf"
+
+[target.'cfg(target_os = "espidf")']
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32c6"
+ESP_IDF_VERSION = "v5.5.5"
+ESP_IDF_TOOLS_INSTALL_DIR = "global"
+ESP_IDF_GLOB_ZB_BASE = { value = ".", relative = true }
+ESP_IDF_GLOB_ZB_TABLE = "partitions.csv"
+# Track local component edits in esp-idf-sys as well as the partition CSV.
+ESP_IDF_GLOB_GLUE_BASE = { value = "components", relative = true }
+ESP_IDF_GLOB_GLUE_FILES = "zigbee_glue/*"

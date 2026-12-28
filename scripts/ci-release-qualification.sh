@@ -161,6 +161,8 @@ run_step() {
 
   run_step "exact-head clean postflight" exact_head_gate postflight
 
+  run_step "exact-head clean postflight" exact_head_gate postflight
+
   echo
   echo "release qualification: PASS"
 } 2>&1 | tee "$LOG"

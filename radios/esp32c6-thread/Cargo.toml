@@ -1,0 +1,36 @@
+[package]
+name = "zk-esp32c6-thread"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ZK-ARCHE logins over Thread on the XIAO ESP32-C6: device and USB gateway firmware"
+
+[[bin]]
+name = "zk-esp32c6-thread"
+harness = false
+
+[features]
+default = ["device"]
+device = ["dep:zk-ead3", "dep:curve25519-dalek"]
+# USB gateway: cargo build --release --no-default-features --features gateway
+gateway = []
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[dependencies]
+zk-ead3 = { path = "../../edhoc-ead3", optional = true }
+curve25519-dalek = { version = "4.1", optional = true }
+esp-idf-svc = "0.54"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+[patch.crates-io]
+lakers = { path = "../../edhoc-ead3/vendor/lakers" }
+lakers-shared = { path = "../../edhoc-ead3/vendor/lakers-shared" }
+esp-idf-sys = { path = "../../edhoc-ead3/esp32/rust-login/patches/esp-idf-sys" }

@@ -1,0 +1,22 @@
+[package]
+name = "radio-login"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "ZK-ARCHE device login loop and USB-serial gateway relay over any lora_link::Radio (LoRa, IEEE 802.15.4)"
+publish = false
+
+[workspace]
+
+[features]
+default = ["device"]
+device = ["dep:zk-ead3", "dep:curve25519-dalek"]
+
+[dependencies]
+lora-link = { path = "../lora-link" }
+zk-ead3 = { path = "../../edhoc-ead3", optional = true }
+curve25519-dalek = { version = "4.1", optional = true }
+
+[patch.crates-io]
+lakers = { path = "../../edhoc-ead3/vendor/lakers" }
+lakers-shared = { path = "../../edhoc-ead3/vendor/lakers-shared" }

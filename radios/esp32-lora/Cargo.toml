@@ -1,0 +1,39 @@
+[package]
+name = "zk-esp32-lora"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ZK-ARCHE logins over LoRa (SX1262, Wio-SX1262 for XIAO): device and USB gateway firmware"
+
+[[bin]]
+name = "zk-esp32-lora"
+harness = false
+
+[features]
+default = ["device"]
+device = ["radio-login/device"]
+# Build the USB gateway (relays LoRa <-> USB serial for scripts/lora_bridge.py) instead of the device:
+# cargo build --release --no-default-features --features gateway
+gateway = []
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[dependencies]
+lora-link = { path = "../lora-link" }
+radio-login = { path = "../radio-login", default-features = false }
+esp-idf-svc = "0.54"
+rand = "0.8"
+log = "0.4"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+[patch.crates-io]
+lakers = { path = "../../edhoc-ead3/vendor/lakers" }
+lakers-shared = { path = "../../edhoc-ead3/vendor/lakers-shared" }
+esp-idf-sys = { path = "../../edhoc-ead3/esp32/rust-login/patches/esp-idf-sys" }
