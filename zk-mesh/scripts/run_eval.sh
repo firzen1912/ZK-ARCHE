@@ -7,7 +7,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --quiet 2>/dev/null
 # Paper work has priority: wait while the paper-campaign lock exists (created by the paper runner).
-while [ -e /tmp/claude-1000/s/785656411012/scratchpad/paper.lock ]; do sleep 60; done
+while [ -e "${PAPER_LOCK:-/tmp/zkarche-paper.lock}" ]; do sleep 60; done
 OUT=${1:-results/$(date +%Y%m%d_%H%M%S)}
 mkdir -p "$OUT"
 wait_quiet() {

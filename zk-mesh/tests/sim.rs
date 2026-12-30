@@ -175,3 +175,104 @@ fn network_quarantine_waits_for_gossip() {
     assert!(r.quarantined_ms.unwrap() >= 600);
     check_network(&r, c.k);
 }
+
+fn cross(fault: zk_mesh::sim::Fault, duration: u64) -> SimConfig {
+    let mut c = cfg(Scenario::CrossNet, duration);
+    c.devices = 1;
+    c.verifiers = 2;
+    c.timing.epoch_secs = u64::MAX;
+    c.timing.window = 3;
+    c.fault_at = Duration::from_secs(2);
+    c.fault = fault;
+    c
+}
+
+#[test]
+#[ignore]
+fn cross_revoked_ble_observer() {
+    let c = cross(zk_mesh::sim::Fault::Revoked, 7);
+    let r = run(&c).unwrap();
+    check_network(&r, c.k);
+    assert!(r.detected_ms.unwrap() <= r.quarantined_ms.unwrap());
+    assert_eq!(r.attacker_accepted, 0);
+    assert_eq!(r.genuine_ok, 2);
+    assert!(r
+        .events
+        .iter()
+        .any(|e| e.kind == "network_quarantined" && e.verifier == "v2"));
+}
+
+#[test]
+#[ignore]
+fn cross_silent_both_paths() {
+    let c = cross(zk_mesh::sim::Fault::Silent, 10);
+    let r = run(&c).unwrap();
+    check_network(&r, c.k);
+    assert!(r.detected_ms.unwrap() < r.quarantined_ms.unwrap());
+    assert_eq!(r.logins.len(), 2);
+    assert!(r.logins.iter().all(|l| l.started_ms < r.fault_t_ms));
+}
+
+#[test]
+#[ignore]
+fn cross_clone_two_paths_same_verifier() {
+    let r = run(&cross(zk_mesh::sim::Fault::Clone, 7)).unwrap();
+    assert!(r.detected_ms.is_some());
+    for (role, transport) in [("genuine", "wifi"), ("clone", "ble")] {
+        assert!(r
+            .logins
+            .iter()
+            .any(|l| l.verifier == 0 && l.role == role && l.transport == transport && l.ok));
+    }
+}
+
+#[test]
+#[ignore]
+fn cross_relay_down_ble_failover() {
+    let mut c = cross(zk_mesh::sim::Fault::RelayDown, 24);
+    c.devices = 2;
+    c.timing.period = 10;
+    c.timing.window = 14;
+    c.fault_at = Duration::from_secs(9);
+    let r = run(&c).unwrap();
+    assert_eq!(r.status.get("Trusted"), Some(&2));
+    assert!(!r.events.iter().any(|e| e.kind == "clone"));
+    assert!(r
+        .logins
+        .iter()
+        .any(|l| l.device == 1 && l.transport == "lora" && l.ok && l.air.bytes > l.bytes as u64));
+    for v in 0..2 {
+        assert!(r.logins.iter().any(|l| l.started_ms >= r.fault_t_ms
+            && l.device == 1
+            && l.verifier == v
+            && l.transport == "ble"
+            && l.ok));
+    }
+}
+
+#[test]
+#[ignore]
+fn cross_queued_lora_logins_respect_deadline() {
+    let mut c = cross(zk_mesh::sim::Fault::None, 2);
+    c.devices = 12;
+    c.relays_per_radio = 2;
+    c.timing.period = 30;
+    let r = run(&c).unwrap();
+    // Three devices contend for two LoRa relays at each verifier.
+    // Only the first session on each relay can start within two seconds.
+    for v in 0..2 {
+        let rows: Vec<_> = r
+            .logins
+            .iter()
+            .filter(|l| l.transport == "lora" && l.verifier == v)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].relay, rows[1].relay);
+        assert!(rows.iter().all(|l| l.relay == Some((l.device / 4) % 2)));
+    }
+    assert!(r.observation_ms > c.duration.as_millis());
+    assert!(r
+        .logins
+        .iter()
+        .all(|l| l.started_ms < r.start_ms + c.duration.as_millis()));
+}

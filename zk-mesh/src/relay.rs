@@ -75,9 +75,18 @@ pub fn device_login_over_link<R: Radio>(
 
 /// Serve one session at a time. A fresh OPEN replaces any abandoned session.
 pub fn run_relay<R: Radio>(
+    link: Link<R>,
+    verifier: SocketAddr,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    run_relay_from(link, verifier, stop, None)
+}
+
+pub(crate) fn run_relay_from<R: Radio>(
     mut link: Link<R>,
     verifier: SocketAddr,
     stop: Arc<AtomicBool>,
+    source: Option<std::net::IpAddr>,
 ) -> io::Result<()> {
     let mut session = None;
     'sessions: while !stop.load(Ordering::Relaxed) {
@@ -88,7 +97,7 @@ pub fn run_relay<R: Radio>(
         };
         match msg.as_slice() {
             [OPEN] => {
-                session = connect_from(verifier, None)
+                session = connect_from(verifier, source)
                     .and_then(|s| {
                         let mut ch = Framed(s);
                         ch.send(&[KIND_LOGIN])?;

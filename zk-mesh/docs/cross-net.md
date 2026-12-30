@@ -54,3 +54,52 @@ explicit acceptance before reporting success and sends `0x03 CLOSE` to end the s
 
 Real radios in this step (the firmware exists separately in `radios/`), multi-hop relay chains, routing, relay
 discovery.
+
+## Reproducing the cross-network evaluation
+
+From `zk-mesh/`, use `scripts/run_eval_crossnet.sh results/crossnet` with a fresh directory,
+then `python3 -I scripts/summarize_crossnet.py results/crossnet`. Each run waits for five quiet
+load samples and saves host metadata, resource usage, raw logs, a summary and SHA256 checksums.
+The two baseline runs last 600 s each. The four 40-device fault runs last 300 s each, with injection
+at 60 s. All use two verifiers, k = 2, P = W = 30 s and 5 s gossip. Keep each run within one
+pseudonym epoch because the simulator follows the initial epoch's pseudonyms.
+
+Device d uses transport d mod 4 to v1 and (d + 1) mod 4 to v2, in the order Wi-Fi, BLE, LoRa,
+802.15.4. A separate worker schedules each path. Each radio at each verifier has
+`--relays-per-radio N` independent links (default 1). Devices on that radio take turns in
+assignment order, with relay index floor(d / 4) mod N. CSV verifier and relay indices start at zero.
+Direct TCP leaves the relay field blank. Each relay binds a distinct loopback IP, which is how the
+verifier distinguishes paths. The model assumes independent radio channels without interference.
+
+Each verifier serves 10 LoRa devices at 40 devices and 25 at 100. At about 4.7 s per login,
+a 30 s period allows about 6.4 logins per relay before session overhead. Using 5 and 13 relays
+respectively limits the load to two sessions per relay per period, leaving room for teardown and loss.
+
+### Fault interpretation
+
+- `--fault revoked` installs a newer signed list for device 0 at every verifier at injection.
+  The first local quarantine starts the detection record. The operator polls v2, the BLE destination
+  of the device whose first path is Wi-Fi. Quarantine requires k distinct local witnesses and a
+  Quarantined result from that verifier's signed gossip view. This measures enforcement and gossip
+  delay after list installation. The simulator does not model distribution of the list.
+- `silent` stops device 0 on both paths. Detection uses the first local alarm. The same operator
+  check measures quarantine. Both delays are relative to the configured fault time.
+- `clone` starts a second worker with device 0's credential on BLE to v1 alongside its Wi-Fi path.
+  Detection uses the first clone event. A clone alarm alone does not trigger quarantine.
+- `relay-down` stops LoRa relay 0 at v2. Affected devices use their surviving BLE transport
+  to both verifiers, waiting at least P after the previous LoRa session before switching paths
+  at v2. Routing knows the outage at injection. As with verifier-down there is no measured
+  failure detector. Check the final Trusted count and post-fault transport coverage.
+
+### Reading the measurements
+
+`duration_s` bounds new login starts, including work queued behind a busy link. `observation_ms`
+measures elapsed time from the start through in-flight work, relay shutdown and the final gossip
+wait before the operator snapshot. `started_ms` and `t_ms` record start and completion in Unix ms.
+Median and nearest-rank p95 use successful login protocol times (`total_us`), excluding queueing
+and relay OPEN/CLOSE. Success rate and average air bytes use all attempts, including fault traffic.
+Air bytes sum transmitted frames in both directions including link headers, ACKs, lost frames,
+retries and session control. Resends count repeated DATA fragments. Wi-Fi uses direct TCP and has
+no simulated air cost. Device coverage counts distinct genuine devices succeeding on that transport
+over its original assigned population, using starts at or after injection for fault runs and the full
+run for baselines. This differs from verifier coverage in the network summary.

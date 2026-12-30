@@ -4,6 +4,7 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::{
     io,
     sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -41,7 +42,15 @@ pub fn ieee802154() -> Profile {
 }
 
 type Frame = (Instant, Vec<u8>);
+#[derive(Default, Debug, Clone, Copy)]
+pub struct AirStats {
+    pub bytes: u64,
+    pub resends: u64,
+}
+
 pub struct SimRadio {
+    air: Arc<Mutex<AirStats>>,
+    last_data: Vec<u8>,
     profile: Profile,
     rng: StdRng,
     tx: Sender<Frame>,
@@ -54,14 +63,24 @@ pub fn pair(profile: Profile, seed: u64) -> (SimRadio, SimRadio) {
     let (a_tx, a_rx) = channel();
     let (b_tx, b_rx) = channel();
     let mut seeds = StdRng::seed_from_u64(seed);
+    let air = Arc::new(Mutex::new(AirStats::default()));
     let mut endpoint = |tx, rx| SimRadio {
         profile,
         rng: StdRng::from_rng(&mut seeds).unwrap(),
         tx,
         rx,
         pending: None,
+        air: air.clone(),
+        last_data: Vec::new(),
     };
     (endpoint(a_tx, b_rx), endpoint(b_tx, a_rx))
+}
+
+impl SimRadio {
+    /// Both directions since the previous snapshot, including dropped frames.
+    pub fn take_air_stats(&self) -> AirStats {
+        std::mem::take(&mut *self.air.lock().unwrap())
+    }
 }
 
 impl Radio for SimRadio {
@@ -74,6 +93,19 @@ impl Radio for SimRadio {
                 io::ErrorKind::InvalidInput,
                 "oversized radio frame",
             ));
+        }
+        {
+            let mut air = self.air.lock().unwrap();
+            air.bytes += frame.len() as u64;
+            // Stop-and-wait repeats the same DATA fragment (including ID and
+            // sequence). ACKs count toward bytes but are never retried on a timer.
+            if frame.first() == Some(&1) {
+                if self.last_data == frame {
+                    air.resends += 1;
+                }
+                self.last_data.clear();
+                self.last_data.extend_from_slice(frame);
+            }
         }
         if !self.rng.gen_bool(self.profile.loss) {
             self.tx
@@ -98,5 +130,25 @@ impl Radio for SimRadio {
             return Ok(None);
         }
         Ok(self.pending.take().map(|(_, bytes)| bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_both_directions_even_on_loss() {
+        let (mut a, mut b) = pair(Profile { loss: 1.0, ..ble() }, 1);
+        let data = [1, 0, 3, 4, 0, 0, 0, 42];
+        let ack = [2, 0, 0, 4, 0, 0, 0];
+        a.send(&data).unwrap();
+        b.send(&ack).unwrap();
+        a.send(&data).unwrap();
+        b.send(&ack).unwrap();
+        let stats = a.take_air_stats();
+        assert_eq!(stats.bytes, 30);
+        assert_eq!(stats.resends, 1);
+        assert_eq!(b.take_air_stats().bytes, 0);
     }
 }

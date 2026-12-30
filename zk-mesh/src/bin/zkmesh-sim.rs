@@ -1,5 +1,6 @@
 //! zkmesh-sim --devices N --verifiers V --duration S [--period P --window W --k K --fault-at S]
 //!            [--rate R --gossip-ms G] --scenario {baseline,fake,replay,revoked,clone,silent,flood,verifier-down,cross-net} --out DIR
+//! Cross-net options: --relays-per-radio N --fault {none,revoked,silent,clone,relay-down}
 use std::time::Duration;
 use zk_mesh::sim::{run, Scenario, SimConfig};
 
@@ -22,6 +23,10 @@ fn main() -> std::io::Result<()> {
         Duration::from_secs(num("--duration", 120)),
         scenario,
     );
+    cfg.relays_per_radio = num("--relays-per-radio", 1) as usize;
+    if let Some(fault) = get("--fault") {
+        cfg.fault = fault.parse().expect("fault");
+    }
     cfg.timing.period = num("--period", 20);
     cfg.timing.window = num("--window", 30);
     cfg.k = num("--k", 2) as usize;
