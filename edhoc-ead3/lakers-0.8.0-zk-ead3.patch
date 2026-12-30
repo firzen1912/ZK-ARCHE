@@ -257,7 +257,30 @@ diff -ru '--exclude=.cargo_vcs_info.json' /tmp/claude-1000/s/785656411012/scratc
              if let Some(key) = decoded.get(0..P256_ELEM_LEN) {
                  let mut g_y: BytesP256ElemLen = [0x00; P256_ELEM_LEN];
                  g_y.copy_from_slice(key);
-@@ -1266,3 +1299,25 @@
+@@ -1177,7 +1210,8 @@
+         /// To have bound memory requirements, this depends on the encoded data to be in
+         /// deterministic encoding, thus not having any indeterminate length items.
+         pub fn any_as_encoded(&mut self) -> Result<&'a [u8], CBORError> {
+-            let mut remaining_items = 1;
++            // Nested containers can require more than 255 pending items.
++            let mut remaining_items: usize = 1;
+             let start = self.position();
+ 
+             // Instead of `while remaining_items > 0`, this loop helps hax to see that the loop
+@@ -1222,10 +1256,10 @@
+                             self.read_slice(argument.into())?;
+                         }
+                         4 => {
+-                            remaining_items += argument;
++                            remaining_items += usize::from(argument);
+                         }
+                         5 => {
+-                            remaining_items += argument * 2;
++                            remaining_items += usize::from(argument) * 2;
+                         }
+                         _ => unreachable!("Value is result of a right shift trimming it to 3 bits"),
+                     }
+@@ -1266,3 +1300,25 @@
          assert!(decoder.finished())
      }
  }

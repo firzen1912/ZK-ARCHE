@@ -11,7 +11,7 @@
 //!   zkead revoke  --owner-key FILE --out FILE --sequence S [--kids HEX,HEX] [--issued-at T]
 //!   zkead serve   ADDR [--owner-pub F --policy F --record F [--revocations F]
 //!                 [--max-revocation-age S] [--send-cred kid|value]] [--count K]
-//!                 [--reprove K --reprove-csv FILE]
+//!                 [--workers N] [--timing-csv FILE] [--reprove K --reprove-csv FILE]
 //!   zkead connect ADDR [--owner-pub F --secret F [--k-min K] [--versions F]
 //!                 [--cred-r known|none]] [--runs K] [--pause-ms MS]
 //!                 [--reprove K --reprove-csv FILE]
@@ -29,7 +29,9 @@
 //!
 //! Without --policy (serve) or --secret (connect), plain EDHOC (the baseline) runs through the
 //! same code. Times (T) are unix seconds; the default not-after is one year from now.
-//! The EDHOC credentials are the public RFC 9529 test keys.
+//! EDHOC defaults to public RFC 9529 keys. Use keygen --cred FILE --key FILE [--kid HEX],
+//! enroll --cred-i FILE and connect --cred-i FILE --key FILE for individual devices.
+//! serve accepts --record FILE[,FILE...] and optional --timing-csv FILE.
 
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::scalar::Scalar;
@@ -37,6 +39,7 @@ use rand::rngs::OsRng;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use zk_ead3::flow::*;
 use zk_ead3::owner::{gateway_id, DeviceRecord, OwnerKey, OwnerPublic, Policy, RevocationList};
@@ -159,6 +162,29 @@ fn owner(args: &Args) -> Res<()> {
     Ok(())
 }
 
+fn initiator_credential(args: &Args) -> Res<Vec<u8>> {
+    match args.opt.get("cred-i") {
+        Some(path) => Ok(std::fs::read(path)?),
+        None => Ok(bytes(CRED_I)),
+    }
+}
+
+fn keygen(args: &Args) -> Res<()> {
+    let kid = match args.opt.get("kid") {
+        Some(h) => hex::decode(h)?,
+        None => vec![rand::random()],
+    };
+    let (sk, cred) = fresh_device(&kid, b"42-50-31-FF-EF-37-32-39")?;
+    Registry::default().insert_plain(cred.clone())?;
+    let path = args.req("cred")?;
+    if path == args.req("key")? {
+        return Err("use separate credential and key paths".into());
+    }
+    write_private(args.req("key")?, &sk)?;
+    std::fs::write(path, cred)?;
+    Ok(())
+}
+
 fn enroll(args: &Args) -> Res<()> {
     let role: u64 = args.req("role")?.parse()?;
     let (secret, c) = role_proof::enroll(&mut OsRng, role);
@@ -166,7 +192,7 @@ fn enroll(args: &Args) -> Res<()> {
         let k = read_owner_key(key)?;
         let rec = DeviceRecord {
             owner_id: k.id(),
-            cred_i: bytes(CRED_I),
+            cred_i: initiator_credential(args)?,
             commitment: c,
             not_after: args.get("not-after", unix_now() + YEAR)?,
             version: args.get("version", 1)?,
@@ -241,6 +267,10 @@ fn serve(args: &Args) -> Res<()> {
         .cloned()
         .unwrap_or_else(|| "0.0.0.0:5690".into());
     let count: u64 = args.get("count", u64::MAX)?;
+    let workers = args.get("workers", 1usize)?;
+    if workers == 0 {
+        return Err("--workers must be positive".into());
+    }
     let now = unix_now();
     let mut registry = Registry::default();
     let policy = match args.opt.get("policy") {
@@ -250,7 +280,9 @@ fn serve(args: &Args) -> Res<()> {
         }
         Some(path) => {
             let owner = read_owner_pub(args.req("owner-pub")?)?;
-            registry.insert_signed(&owner, &std::fs::read(args.req("record")?)?, now)?;
+            for file in args.req("record")?.split(',') {
+                registry.insert_signed(&owner, &std::fs::read(file)?, now)?;
+            }
             if let Some(rl) = args.opt.get("revocations") {
                 registry.set_revocation_list(&owner, &std::fs::read(rl)?, now)?;
             }
@@ -278,7 +310,7 @@ fn serve(args: &Args) -> Res<()> {
         ..ResponderConfig::plain(key(R), bytes(CRED_R), registry)
     };
 
-    let (reprove, mut reprove_csv) = reprove_out(
+    let (reprove, reprove_csv) = reprove_out(
         args,
         "side,run,reprove,n_roles,ok,error,req,resp,verify_ns,rtt_ns",
     )?;
@@ -287,12 +319,40 @@ fn serve(args: &Args) -> Res<()> {
     }
 
     let listener = TcpListener::bind(&addr)?;
+    let epoch = Instant::now();
+    let timing = if let Some(path) = args.opt.get("timing-csv") {
+        let mut file = std::fs::File::create(path)?;
+        writeln!(file, "run,peer,accepted_us,start_us,end_us,queue_us")?;
+        Some(Mutex::new(file))
+    } else {
+        None
+    };
+    let reprove_csv = reprove_csv.map(Mutex::new);
+    // Preserve accept-ahead queue measurements for serial campaigns.
+    let ahead = if workers == 1 && timing.is_some() {
+        let incoming = listener.try_clone()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        std::thread::spawn(move || {
+            for _ in 0..count {
+                let conn = incoming.accept();
+                if tx.send((conn, epoch.elapsed())).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(rx)
+    } else {
+        None
+    };
     eprintln!("serving on {addr}, roles={n}");
     println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us");
     let mode = if n == 0 { "edhoc" } else { "edhoc+policy+role" };
-    // One connection at a time, so runs don't share the CPU.
-    for run in 0..count {
-        let (stream, _) = listener.accept()?;
+    let cfg = Arc::new(cfg);
+    let handle = |run: u64,
+                  (stream, peer): (TcpStream, std::net::SocketAddr),
+                  accepted: Duration|
+     -> std::io::Result<()> {
+        let start = epoch.elapsed();
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut ch = Framed(stream);
@@ -305,6 +365,18 @@ fn serve(args: &Args) -> Res<()> {
                 "internal panic while handling this connection",
             ))
         });
+        if let Some(file) = &timing {
+            let end = epoch.elapsed();
+            let mut file = file.lock().unwrap();
+            writeln!(
+                file,
+                "{run},{peer},{},{},{},{}",
+                us(accepted),
+                us(start),
+                us(end),
+                us(start - accepted)
+            )?;
+        }
         let session = match outcome {
             Ok((r, session)) => {
                 println!(
@@ -326,10 +398,12 @@ fn serve(args: &Args) -> Res<()> {
             }
         };
         std::io::stdout().flush()?;
-        if let (Some(mut session), Some(f)) = (session, reprove_csv.as_mut()) {
+        if let (Some(mut session), Some(f)) = (session, &reprove_csv) {
             // Stops at the first failure: the device is no longer trusted on this session.
             for k in 0..reprove {
-                match gateway_reprove(&mut ch, &mut session) {
+                let result = gateway_reprove(&mut ch, &mut session);
+                let mut f = f.lock().unwrap();
+                match result {
                     Ok(r) => writeln!(
                         f,
                         "server,{run},{k},{n},1,,{},{},{},{}",
@@ -344,10 +418,59 @@ fn serve(args: &Args) -> Res<()> {
                     }
                 }
             }
-            f.flush()?;
+            f.lock().unwrap().flush()?;
         }
+        Ok(())
+    };
+
+    if workers == 1 {
+        for run in 0..count {
+            let (conn, accepted) = match &ahead {
+                Some(rx) => rx.recv()?,
+                None => (listener.accept(), Duration::ZERO),
+            };
+            handle(run, conn?, accepted)?;
+        }
+        return Ok(());
     }
-    Ok(())
+
+    std::thread::scope(|scope| -> Res<()> {
+        // Each idle worker advertises its own rendezvous channel. Reserve one
+        // before accepting so excess connections stay in the kernel backlog.
+        let (ready, idle) = mpsc::sync_channel(workers);
+        let mut pool = Vec::new();
+        let handle = &handle;
+        for _ in 0..workers {
+            let ready = ready.clone();
+            pool.push(std::thread::Builder::new().spawn_scoped(
+                scope,
+                move || -> std::io::Result<()> {
+                    loop {
+                        let (tx, rx) = mpsc::sync_channel(0);
+                        if ready.send(tx).is_err() {
+                            break;
+                        }
+                        let Ok((run, conn, accepted)) = rx.recv() else {
+                            break;
+                        };
+                        handle(run, conn, accepted)?;
+                    }
+                    Ok(())
+                },
+            )?);
+        }
+        drop(ready);
+        for run in 0..count {
+            let worker = idle.recv()?;
+            let conn = listener.accept()?;
+            worker.send((run, conn, epoch.elapsed()))?;
+        }
+        drop(idle);
+        for worker in pool {
+            worker.join().map_err(|_| "gateway worker panicked")??;
+        }
+        Ok(())
+    })
 }
 
 fn connect(args: &Args) -> Res<()> {
@@ -395,8 +518,14 @@ fn connect(args: &Args) -> Res<()> {
         return Err("--reprove needs --secret (plain EDHOC has no role to re-prove)".into());
     }
     let cfg = InitiatorConfig {
-        i: key(I),
-        cred_i: bytes(CRED_I),
+        i: match (args.opt.get("cred-i"), args.opt.get("key")) {
+            (None, None) => key(I),
+            (Some(_), Some(path)) => std::fs::read(path)?
+                .try_into()
+                .map_err(|_| "expected 32-byte initiator key")?,
+            _ => return Err("give --cred-i and --key together".into()),
+        },
+        cred_i: initiator_credential(args)?,
         cred_r,
         role,
     };
@@ -805,14 +934,21 @@ fn sizes(_args: &Args) -> Res<()> {
 /// the same layout as the RFC 9529 CRED_R (empty subject) with a 2-byte kid `idx + 1`
 /// (big-endian), so every device has its own key and its own kid.
 fn bench_device(idx: u32) -> Res<([u8; 32], Vec<u8>)> {
+    fresh_device(&u16::try_from(idx + 1)?.to_be_bytes(), b"")
+}
+
+fn fresh_device(kid: &[u8], subject: &[u8]) -> Res<([u8; 32], Vec<u8>)> {
     use p256::elliptic_curve::sec1::ToEncodedPoint;
+    if !(1..=23).contains(&kid.len()) || subject.len() > 23 {
+        return Err("expected short CCS subject and nonempty short kid".into());
+    }
     let sk = p256::SecretKey::random(&mut OsRng);
     let pt = sk.public_key().to_encoded_point(false);
-    let kid = u16::try_from(idx + 1)?.to_be_bytes();
-    let mut c = vec![
-        0xA2, 0x02, 0x60, 0x08, 0xA1, 0x01, 0xA5, 0x01, 0x02, 0x02, 0x42, kid[0], kid[1], 0x20,
-        0x01, 0x21, 0x58, 0x20,
-    ];
+    let mut c = vec![0xa2, 2, 0x60 + subject.len() as u8];
+    c.extend_from_slice(subject);
+    c.extend_from_slice(&[8, 0xa1, 1, 0xa5, 1, 2, 2, 0x40 + kid.len() as u8]);
+    c.extend_from_slice(kid);
+    c.extend_from_slice(&[0x20, 1, 0x21, 0x58, 0x20]);
     c.extend_from_slice(pt.x().ok_or("no x")?);
     c.extend_from_slice(&[0x22, 0x58, 0x20]);
     c.extend_from_slice(pt.y().ok_or("no y")?);
@@ -1255,6 +1391,7 @@ fn gateway_bench(args: &Args) -> Res<()> {
 fn main() {
     let args = parse_args();
     let res = match args.pos.first().map(String::as_str) {
+        Some("keygen") => keygen(&args),
         Some("owner") => owner(&args),
         Some("enroll") => enroll(&args),
         Some("policy") => policy(&args),

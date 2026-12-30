@@ -1,0 +1,44 @@
+[package]
+name = "zk-ead3-esp32-login-tft"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ESP32-S3 full ZK-ARCHE logins over Wi-Fi against `zkead serve` (raw CSV over USB serial)"
+
+[[bin]]
+name = "zk-ead3-esp32-login-tft"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+mipidsi = "=0.10.0"
+embedded-graphics = "=0.8.1"
+zk-ead3 = { path = "../.." }
+esp-idf-svc = "=0.54.2"
+rand = "0.8"
+log = "0.4"
+# Already in Cargo.lock (esp-idf-svc uses it): Wi-Fi SSID/password types.
+heapless = "0.9"
+curve25519-dalek = "4.1"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+# Same patched lakers as the host build (patches only apply at the root of a build).
+[patch.crates-io]
+lakers = { path = "../../vendor/lakers" }
+lakers-shared = { path = "../../vendor/lakers-shared" }
+# esp-idf-sys 0.39.0 checks libc::flock, which no libc release defines for ESP-IDF yet, so the build fails.
+# This copy drops that one check (esp-idf-sys-0.39.0-no-flock-check.patch); nothing here uses flock.
+# (0.38 instead fails a wchar_t size check on Xtensa that 0.39 fixed.)
+esp-idf-sys = { path = "patches/esp-idf-sys" }

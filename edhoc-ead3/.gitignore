@@ -4,6 +4,7 @@
 # ESP-IDF and Rust build output, downloaded components, generated config
 esp32/**/target/
 esp32/**/build/
+esp32/**/build_*/
 esp32/**/managed_components/
 esp32/**/sdkconfig
 esp32/**/sdkconfig.old
@@ -27,3 +28,4 @@ __pycache__/
 *.pyc
 esp32/**/components_*.lock
 esp32/**/dependencies.lock
+esp32/boards/inventory.json
