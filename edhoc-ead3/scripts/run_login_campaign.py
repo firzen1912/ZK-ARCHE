@@ -204,10 +204,6 @@ def main():
     if serve.poll() is not None:
         sys.exit("zkead serve exited at start; see gateway/serve.log")
     bridge = None
-    if ble:
-        bridge = subprocess.Popen([BRIDGE_PY, os.path.join(ROOT, "scripts/ble_bridge.py"), "--gateway", f"127.0.0.1:{port}",
-                                   "--log", os.path.join(out, "gateway", "bridge.log")],
-                                  stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "gateway", "bridge.err"), "w"))
     meta.append(f"serve_port={port} date_start={datetime.datetime.now().isoformat()}")
 
     ok = True
@@ -228,6 +224,11 @@ def main():
     else:
         import serial  # pyserial
         subprocess.run(["espflash", "flash", "--port", a.port, elf], check=True, capture_output=True)
+        if ble:
+            # After flashing, so the bridge never connects to the previous firmware (a flash reset drops it).
+            bridge = subprocess.Popen([BRIDGE_PY, os.path.join(ROOT, "scripts/ble_bridge.py"), "--gateway", f"127.0.0.1:{port}",
+                                       "--log", os.path.join(out, "gateway", "bridge.log")],
+                                      stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "gateway", "bridge.err"), "w"))
         dmeta, rows, started = [], [], False
         deadline = time.time() + 600 + 5 * total
         with serial.Serial(a.port, 115200, timeout=5) as s:
