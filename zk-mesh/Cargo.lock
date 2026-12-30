@@ -1228,6 +1228,7 @@ dependencies = [
  "lakers",
  "lakers-crypto-rustcrypto",
  "lakers-shared",
+ "libc",
  "ml-kem",
  "p256",
  "rand 0.8.8",
