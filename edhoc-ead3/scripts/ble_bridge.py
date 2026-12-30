@@ -40,17 +40,31 @@ async def main():
             log.write(line + "\n")
         print(line, flush=True)
 
-    note("scan", a.name)
-    dev = await BleakScanner.find_device_by_name(a.name, timeout=a.scan_timeout)
-    if dev is None:
-        note("not_found", a.name)
-        return 2
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    # Reconnect until stopped: flashing new firmware resets the board and drops the connection.
+    while not stop.is_set():
+        await serve_once(a, host, port, note, stop, loop)
+        if not stop.is_set():
+            note("reconnecting")
+            await asyncio.sleep(1)
+    return 0
 
-    async with BleakClient(dev, disconnected_callback=lambda _c: loop.call_soon_threadsafe(stop.set)) as client:
+
+async def serve_once(a, host, port, note, stop, loop):
+    note("scan", a.name)
+    dev = await BleakScanner.find_device_by_name(a.name, timeout=a.scan_timeout)
+    if dev is None:
+        note("not_found", a.name)
+        return
+    gone = asyncio.Event()
+
+    def on_disconnect(_c):
+        loop.call_soon_threadsafe(gone.set)
+
+    async with BleakClient(dev, disconnected_callback=on_disconnect) as client:
         # BlueZ only reports the negotiated ATT MTU after it is acquired; without this bleak returns 23.
         try:
             await client._backend._acquire_mtu()
@@ -111,10 +125,11 @@ async def main():
         await client.start_notify(TX, on_tx)
         await client.start_notify(CTRL, on_ctrl)
         note("ready")
-        await stop.wait()
+        stopper = asyncio.ensure_future(stop.wait())
+        await asyncio.wait([stopper, asyncio.ensure_future(gone.wait())], return_when=asyncio.FIRST_COMPLETED)
+        stopper.cancel()
         await close_tcp()
-        note("done", f"logins={state['logins']}")
-    return 0
+        note("done", f"logins={state['logins']} reason={'stop' if stop.is_set() else 'disconnected'}")
 
 
 if __name__ == "__main__":
