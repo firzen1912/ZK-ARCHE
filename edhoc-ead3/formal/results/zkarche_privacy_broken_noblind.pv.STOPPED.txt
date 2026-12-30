@@ -1,0 +1,1 @@
+Stopped by hand 2026-12-29 after ~30 h without terminating (observational equivalence on the deliberately broken no-blind variant). Not used in the paper; the paper's ProVerif claims rest on zkarche.pv and the three broken variants that terminated.

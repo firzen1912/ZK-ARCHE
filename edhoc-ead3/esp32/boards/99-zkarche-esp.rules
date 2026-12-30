@@ -1,0 +1,8 @@
+# ZK-ARCHE test boards: let the user open their serial ports without sudo, and give each board a stable name
+# /dev/zk-<serial> (the Espressif USB serial number is the chip's MAC; CP210x/CH34x boards use the bridge serial).
+# Install once:  sudo cp 99-zkarche-esp.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", MODE="0666", SYMLINK+="zk-$attr{serial}"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="239a", MODE="0666", SYMLINK+="zk-$attr{serial}"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2886", MODE="0666", SYMLINK+="zk-$attr{serial}"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE="0666", SYMLINK+="zk-cp210x-$attr{serial}"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", MODE="0666", SYMLINK+="zk-ch34x-%k"

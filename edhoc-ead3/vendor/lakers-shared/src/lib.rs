@@ -1210,7 +1210,8 @@ mod cbor_decoder {
         /// To have bound memory requirements, this depends on the encoded data to be in
         /// deterministic encoding, thus not having any indeterminate length items.
         pub fn any_as_encoded(&mut self) -> Result<&'a [u8], CBORError> {
-            let mut remaining_items = 1;
+            // Nested containers can require more than 255 pending items.
+            let mut remaining_items: usize = 1;
             let start = self.position();
 
             // Instead of `while remaining_items > 0`, this loop helps hax to see that the loop
@@ -1255,10 +1256,10 @@ mod cbor_decoder {
                             self.read_slice(argument.into())?;
                         }
                         4 => {
-                            remaining_items += argument;
+                            remaining_items += usize::from(argument);
                         }
                         5 => {
-                            remaining_items += argument * 2;
+                            remaining_items += usize::from(argument) * 2;
                         }
                         _ => unreachable!("Value is result of a right shift trimming it to 3 bits"),
                     }

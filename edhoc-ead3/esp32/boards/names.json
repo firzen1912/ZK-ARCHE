@@ -1,0 +1,6 @@
+{
+ "10:b4:1d:e8:87:b8": {"name": "xiao-s3-a", "board": "Seeed XIAO ESP32S3 Plus", "notes": "the paper's ESP32-S3 (admission, BLE campaigns)"},
+ "d0:cf:13:26:f7:a4": {"name": "xiao-s3-b", "board": "Seeed XIAO ESP32S3 Plus", "notes": "second unit; Wi-Fi -77 dBm on 2026-12-29"},
+ "d0:cf:13:09:70:78": {"name": "feather-tft", "board": "Adafruit ESP32-S3 Reverse TFT Feather", "notes": "status display demo; not for timing"},
+ "f4:65:0b:55:3b:3c": {"name": "esp32-classic-a", "board": "ESP32 devkit (CP2102), ESP32-D0WD-V3", "notes": "LX6 core, BT 4.2"}
+}
