@@ -30,7 +30,9 @@ BOARDS = ROOT / "esp32/boards"
 SSH = ["ssh", "-i", os.path.expanduser("~/.ssh/id_ed25519_zkpi"),
        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
 CARGO = ["nice", "-n", "19", "cargo", "build", "--release"]
-FIRMWARE = {"esp32-wifi": "", "esp32-tft": "-tft", "esp32-ble": "-ble"}
+FIRMWARE = {"esp32-wifi": "", "esp32-tft": "-tft", "esp32-ble": "-ble", "esp32c-wifi": "-esp32"}
+# Classic ESP32 (ESP32-D0WD-V3) over Wi-Fi: esp32/rust-login-esp32, same code as rust-login, other target.
+CLASSIC = {"esp32c-wifi"}
 DEFAULT = [
     dict(name="pi5", kind="pi", host="khang@10.0.4.102", role=1),
     dict(name="pi3", kind="pi", host="khang@10.0.4.101", role=2),
@@ -51,7 +53,7 @@ def digest(path):
 def options():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--devices", type=Path, help="JSON array of {name, kind, host or board, role}. "
-                   "Kinds: pi, esp32-wifi, esp32-tft, esp32-ble (one BLE board).")
+                   "Kinds: pi, esp32-wifi, esp32-tft, esp32-ble (one BLE board), esp32c-wifi (classic ESP32).")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--runs", type=int, default=100)
     p.add_argument("--warmup", type=int, default=3)
@@ -146,7 +148,10 @@ def resolve_board(d, meta):
 def prepare_board(d, meta):
     suffix = FIRMWARE[d["kind"]]
     fw = ROOT / "esp32" / ("rust-login" + suffix)
-    elf = fw / "target/xtensa-esp32s3-espidf/release" / ("zk-ead3-esp32-login" + suffix)
+    if d["kind"] in CLASSIC:
+        elf = fw / "target/xtensa-esp32-espidf/release/zk-ead3-esp32-login"
+    else:
+        elf = fw / "target/xtensa-esp32s3-espidf/release" / ("zk-ead3-esp32-login" + suffix)
     env = dict(os.environ, ZKLOGIN_DEVICE_DIR=str(d["dir"]))
     env.pop("ZKLOGIN_WIFI_ENV", None)
     env.pop("CARGO_TARGET_DIR", None)

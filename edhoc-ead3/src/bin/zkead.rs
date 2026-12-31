@@ -317,6 +317,11 @@ fn serve(args: &Args) -> Res<()> {
     if reprove > 0 && n == 0 {
         return Err("--reprove needs --policy (plain EDHOC has no role to re-prove)".into());
     }
+    // Experimental ML-KEM-768 login (src/pq.rs): needs a policy, has no re-proof session.
+    let pq = args.get("pq", 0u8)? == 1;
+    if pq && (n == 0 || reprove > 0) {
+        return Err("--pq needs --policy and no --reprove".into());
+    }
 
     let listener = TcpListener::bind(&addr)?;
     let epoch = Instant::now();
@@ -345,8 +350,18 @@ fn serve(args: &Args) -> Res<()> {
         None
     };
     eprintln!("serving on {addr}, roles={n}");
-    println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us");
-    let mode = if n == 0 { "edhoc" } else { "edhoc+policy+role" };
+    if pq {
+        println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us,keygen_us,decap_us");
+    } else {
+        println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us");
+    }
+    let mode = if pq {
+        "edhoc+policy+role+mlkem768"
+    } else if n == 0 {
+        "edhoc"
+    } else {
+        "edhoc+policy+role"
+    };
     let cfg = Arc::new(cfg);
     let handle = |run: u64,
                   (stream, peer): (TcpStream, std::net::SocketAddr),
@@ -356,6 +371,43 @@ fn serve(args: &Args) -> Res<()> {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut ch = Framed(stream);
+        if pq {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                zk_ead3::pq::run_responder(&mut ch, &cfg)
+            }))
+            .unwrap_or_else(|_| {
+                Err(FlowError::Rejected(
+                    "internal panic while handling this connection",
+                ))
+            });
+            if let Some(file) = &timing {
+                let end = epoch.elapsed();
+                let mut file = file.lock().unwrap();
+                writeln!(
+                    file,
+                    "{run},{peer},{},{},{},{}",
+                    us(accepted),
+                    us(start),
+                    us(end),
+                    us(start - accepted)
+                )?;
+            }
+            match outcome {
+                Ok(r) => println!(
+                    "server,{run},{mode},{n},1,,{},{},{},{},,,,{},{},{}",
+                    r.msg_len[0],
+                    r.msg_len[1],
+                    r.msg_len[2],
+                    r.msg_len[3],
+                    us(r.total),
+                    us(r.keygen),
+                    us(r.decapsulate)
+                ),
+                Err(e) => println!("server,{run},{mode},{n},0,\"{e}\",,,,,,,,,,"),
+            }
+            std::io::stdout().flush()?;
+            return Ok(());
+        }
         // A panic inside a library while handling one client must not take the gateway down.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_responder_session(&mut ch, &cfg)
@@ -517,6 +569,10 @@ fn connect(args: &Args) -> Res<()> {
     if reprove > 0 && role.is_none() {
         return Err("--reprove needs --secret (plain EDHOC has no role to re-prove)".into());
     }
+    let pq = args.get("pq", 0u8)? == 1;
+    if pq && (role.is_none() || reprove > 0) {
+        return Err("--pq needs --secret and no --reprove".into());
+    }
     let cfg = InitiatorConfig {
         i: match (args.opt.get("cred-i"), args.opt.get("key")) {
             (None, None) => key(I),
@@ -530,8 +586,10 @@ fn connect(args: &Args) -> Res<()> {
         role,
     };
 
+    // In --pq rows the prove_us column holds encap_us (ML-KEM-768 encapsulation).
     println!(
-        "side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,policy_us,prove_us,total_us,connect_us,cpu_us,peak_rss_kb"
+        "side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,policy_us,{},total_us,connect_us,cpu_us,peak_rss_kb",
+        if pq { "encap_us" } else { "prove_us" }
     );
     for run in 0..runs {
         // TCP connect is timed separately: it is transport, not EDHOC.
@@ -542,6 +600,32 @@ fn connect(args: &Args) -> Res<()> {
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         let mut ch = Framed(stream);
         let cpu0 = thread_cpu_us();
+        if pq {
+            let result = zk_ead3::pq::run_initiator(&mut ch, &cfg, &mut versions);
+            let cpu_us = thread_cpu_us().saturating_sub(cpu0);
+            let rss_kb = peak_rss_kb();
+            let pqmode = "edhoc+policy+role+mlkem768";
+            match result {
+                Ok(r) => println!(
+                    "client,{run},{pqmode},,1,,{},{},{},{},,,,{},{},{connect_us},{cpu_us},{rss_kb}",
+                    r.msg_len[0],
+                    r.msg_len[1],
+                    r.msg_len[2],
+                    r.msg_len[3],
+                    us(r.encapsulate),
+                    us(r.total)
+                ),
+                Err(e) => println!("client,{run},{pqmode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}"),
+            }
+            std::io::stdout().flush()?;
+            if let Some(p) = versions_path {
+                std::fs::write(p, versions.to_bytes())?;
+            }
+            if !pause.is_zero() {
+                std::thread::sleep(pause);
+            }
+            continue;
+        }
         let result = run_initiator_session(&mut ch, &cfg, &mut versions);
         let cpu_us = thread_cpu_us().saturating_sub(cpu0);
         let rss_kb = peak_rss_kb();
