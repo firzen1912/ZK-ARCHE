@@ -375,11 +375,9 @@ fn serve(args: &Args) -> Res<()> {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 zk_ead3::pq::run_responder(&mut ch, &cfg)
             }))
-            .unwrap_or_else(|_| {
-                Err(FlowError::Rejected(
-                    "internal panic while handling this connection",
-                ))
-            });
+            .unwrap_or(Err(FlowError::Rejected(
+                "internal panic while handling this connection",
+            )));
             if let Some(file) = &timing {
                 let end = epoch.elapsed();
                 let mut file = file.lock().unwrap();
@@ -615,7 +613,9 @@ fn connect(args: &Args) -> Res<()> {
                     us(r.encapsulate),
                     us(r.total)
                 ),
-                Err(e) => println!("client,{run},{pqmode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}"),
+                Err(e) => println!(
+                    "client,{run},{pqmode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}"
+                ),
             }
             std::io::stdout().flush()?;
             if let Some(p) = versions_path {
