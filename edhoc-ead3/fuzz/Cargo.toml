@@ -62,3 +62,10 @@ path = "fuzz_targets/framed_reader.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lakers_plaintext"
+path = "fuzz_targets/lakers_plaintext.rs"
+test = false
+doc = false
+bench = false

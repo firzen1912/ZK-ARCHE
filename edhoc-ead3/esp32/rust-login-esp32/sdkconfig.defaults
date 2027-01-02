@@ -1,0 +1,12 @@
+# Fixed CPU frequency for measurements (no frequency scaling).
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_PM_ENABLE=n
+# Classic ESP32 (ESP32-D0WD-V3): no PSRAM, 4 MB flash.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Classic ESP32: largest free internal block is ~111 KiB, so 96 KiB main stack (S3 build uses 128 KiB).
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=98304
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_FREERTOS_IDLE_TASK_STACKSIZE=4096
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
+# Login campaign (E3): Wi-Fi station. Power save is switched off in code (esp_wifi_set_ps).
+CONFIG_ESP_WIFI_ENABLED=y

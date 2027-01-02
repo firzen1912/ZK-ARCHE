@@ -39,6 +39,21 @@ MAP = os.path.join(FW_DIR, "target/zk-ead3-esp32-login.map")
 FW_DIR_BLE = os.path.join(ROOT, "esp32/rust-login-ble")
 ELF_BLE = os.path.join(FW_DIR_BLE, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login-ble")
 MAP_BLE = os.path.join(FW_DIR_BLE, "target/zk-ead3-esp32-login-ble.map")
+# Classic ESP32 (ESP32-D0WD-V3, no PSRAM) Bluetooth LE firmware: same code, own build, advertises zkarche-ble-c.
+FW_DIR_BLE_C = os.path.join(ROOT, "esp32/rust-login-ble-esp32")
+ELF_BLE_C = os.path.join(FW_DIR_BLE_C, "target/xtensa-esp32-espidf/release/zk-ead3-esp32-login-ble")
+MAP_BLE_C = os.path.join(FW_DIR_BLE_C, "target/zk-ead3-esp32-login-ble.map")
+# Wi-Fi login on the classic ESP32 (no PSRAM, 96 KiB stack) and on the Adafruit ESP32-S3 Feather (quad PSRAM, 4 MB):
+# copies of esp32/rust-login that differ only in target, sdkconfig and the board line they print.
+FW_DIR_C = os.path.join(ROOT, "esp32/rust-login-esp32")
+ELF_C = os.path.join(FW_DIR_C, "target/xtensa-esp32-espidf/release/zk-ead3-esp32-login")
+MAP_C = os.path.join(FW_DIR_C, "target/zk-ead3-esp32-login.map")
+FW_DIR_PQ = os.path.join(ROOT, "esp32/rust-login-pq")
+ELF_PQ = os.path.join(FW_DIR_PQ, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login")
+MAP_PQ = os.path.join(FW_DIR_PQ, "target/zk-ead3-esp32-login.map")
+FW_DIR_F = os.path.join(ROOT, "esp32/rust-login-feather")
+ELF_F = os.path.join(FW_DIR_F, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login")
+MAP_F = os.path.join(FW_DIR_F, "target/zk-ead3-esp32-login.map")
 BRIDGE_PY = os.path.join(ROOT, ".venv-ble/bin/python")
 ROLE = 2
 
@@ -113,7 +128,21 @@ def main():
     ap.add_argument("--runs", type=int)
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--chip", choices=["esp32s3", "esp32"], default="esp32s3",
+                    help="esp32 / esp32-ble: esp32 = classic ESP32 firmware (rust-login-esp32 / rust-login-ble-esp32)")
+    ap.add_argument("--board", choices=["xiao", "feather"], default="xiao",
+                    help="esp32 with --chip esp32s3 only: feather = Adafruit ESP32-S3 Feather firmware (rust-login-feather)")
+    ap.add_argument("--pq", action="store_true",
+                    help="experimental ML-KEM-768 login (src/pq.rs): esp32 (XIAO, rust-login-pq), pi5 or pi3; needs --roles")
     a = ap.parse_args()
+    classic = a.chip == "esp32"
+    feather = a.board == "feather"
+    if classic and a.device not in ("esp32", "esp32-ble"):
+        sys.exit("--chip esp32 is only supported with esp32 and esp32-ble")
+    if feather and (a.device != "esp32" or classic):
+        sys.exit("--board feather is only supported with esp32 --chip esp32s3")
+    if a.pq and (not a.roles or classic or feather or a.device not in ("esp32", "pi5", "pi3")):
+        sys.exit("--pq needs --roles and is only supported with esp32 (XIAO ESP32-S3), pi5 and pi3")
     global PI
     if a.device == "prepare":
         return prepare()
@@ -123,13 +152,19 @@ def main():
         PI = PI3
     ble = a.device == "esp32-ble"
     fw_dir, elf, mapf = (FW_DIR_BLE, ELF_BLE, MAP_BLE) if ble else (FW_DIR, ELF, MAP)
+    if classic:
+        fw_dir, elf, mapf = (FW_DIR_BLE_C, ELF_BLE_C, MAP_BLE_C) if ble else (FW_DIR_C, ELF_C, MAP_C)
+    if feather:
+        fw_dir, elf, mapf = FW_DIR_F, ELF_F, MAP_F
+    if a.pq and a.device == "esp32":
+        fw_dir, elf, mapf = FW_DIR_PQ, ELF_PQ, MAP_PQ
     runs = a.runs or (300 if ble else 100 if a.device == "esp32" else 1000)
     kind = f"roles{a.roles}" if a.roles else "plain"
-    name = f"{a.device.replace('-', '')}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = f"{a.device.replace('-', '')}{'classic' if classic else ''}{'feather' if feather else ''}{'pq' if a.pq else ''}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = os.path.join(ROOT, "results/login", name)
     for d in ("owner", "gateway", "device"):
         os.makedirs(os.path.join(out, d))
-    meta = [f"campaign={name}", f"device={a.device}", f"mode={'edhoc+policy+role' if a.roles else 'edhoc'}",
+    meta = [f"campaign={name}", f"device={a.device}", f"mode={'edhoc+policy+role+mlkem768' if a.pq else 'edhoc+policy+role' if a.roles else 'edhoc'}",
             f"n_roles={a.roles}", f"enrolled_role={ROLE if a.roles else ''}", f"warmup={a.warmup}", f"runs={runs}",
             f"gateway={GATEWAY_IP} host={socket.gethostname()} zkead_sha256={sha256(ZKEAD)}",
             f"sources_sha256={sources_sha()} (frozen snapshot used by the gateway and the Pi 5)",
@@ -138,6 +173,15 @@ def main():
             "server_rows_note=server.csv run 0..warmup-1 are the warm-up logins",
             "credentials=RFC 9529 test keys (public; measurement only)",
             "host_shared=yes (other heavy jobs running; see load averages)"]
+    if classic and ble:
+        meta.append("chip=esp32 (classic ESP32-D0WD-V3, no PSRAM; firmware esp32/rust-login-ble-esp32, BLE name zkarche-ble-c)")
+    elif classic:
+        meta.append("chip=esp32 (classic ESP32-D0WD-V3, no PSRAM; firmware esp32/rust-login-esp32, Wi-Fi)")
+    if a.pq:
+        meta.append("pq=ml-kem-768 experimental login (src/pq.rs; gateway zkead serve --pq 1)"
+                    + (", firmware esp32/rust-login-pq" if a.device == "esp32" else ", client zkead connect --pq 1"))
+    if feather:
+        meta.append("board=feather (Adafruit ESP32-S3 Reverse TFT Feather, ESP32-S3FN4R2, 2 MB quad PSRAM; firmware esp32/rust-login-feather, Wi-Fi, screen unused)")
 
     # Owner, offline: key, one enrollment, one policy (all files from the zkead CLI).
     dev = os.path.join(out, "device")
@@ -170,13 +214,13 @@ def main():
         if b.returncode:
             sys.exit("firmware build failed:\n" + b.stderr[-3000:])
         img = os.path.join(out, "device", "app.bin")
-        fw.append(sh(["espflash", "save-image", "--chip", "esp32s3", elf, img]))
+        fw.append(sh(["espflash", "save-image", "--chip", a.chip, elf, img]))
         fw.append(f"app_image_bytes={os.path.getsize(img)}")
         fw.append(f"elf_sha256={sha256(elf)}")
-        fw.append(sh(["xtensa-esp32s3-elf-size", "-A", elf]))
+        fw.append(sh([f"xtensa-{a.chip}-elf-size", "-A", elf]))
         py = os.path.expanduser("~/.espressif/python_env/idf5.5_py3.12_env/bin/python")
         for extra in ([], ["--archives"]):
-            r = subprocess.run([py, "-m", "esp_idf_size", "--target", "esp32s3", *extra, mapf], text=True, capture_output=True)
+            r = subprocess.run([py, "-m", "esp_idf_size", "--target", a.chip, *extra, mapf], text=True, capture_output=True)
             fw.append(r.stdout + r.stderr)
         open(os.path.join(out, "firmware_size.txt"), "w").write("\n".join(fw) + "\n")
         meta.append(f"elf_sha256={sha256(elf)}")
@@ -199,6 +243,8 @@ def main():
     if a.roles:
         g = lambda f: os.path.join(out, "gateway", f)
         srv_args += ["--owner-pub", g("owner.pub"), "--policy", g("gw.policy"), "--record", g("dev.record")]
+    if a.pq:
+        srv_args += ["--pq", "1"]
     serve = subprocess.Popen(srv_args, stdout=server_csv, stderr=open(os.path.join(out, "gateway", "serve.log"), "w"))
     time.sleep(1)
     if serve.poll() is not None:
@@ -211,6 +257,8 @@ def main():
         cl = [f"./{PI_DIR}/target/release/zkead", "connect", f"{GATEWAY_IP}:{port}"]
         if a.roles:
             cl += ["--owner-pub", f"zklogin/{name}/owner.pub", "--secret", f"zklogin/{name}/dev.secret"]
+        if a.pq:
+            cl += ["--pq", "1"]
         for tag, n in (("warmup_client.csv", a.warmup), ("client.csv", runs)):
             if n == 0:
                 continue
@@ -227,6 +275,7 @@ def main():
         if ble:
             # After flashing, so the bridge never connects to the previous firmware (a flash reset drops it).
             bridge = subprocess.Popen([BRIDGE_PY, os.path.join(ROOT, "scripts/ble_bridge.py"), "--gateway", f"127.0.0.1:{port}",
+                                       *(["--name", "zkarche-ble-c"] if classic else []),
                                        "--log", os.path.join(out, "gateway", "bridge.log")],
                                       stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "gateway", "bridge.err"), "w"))
         dmeta, rows, started = [], [], False
