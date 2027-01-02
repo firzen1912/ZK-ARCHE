@@ -19,6 +19,10 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Non-private baseline (owner-signed role token in EAD_3), for comparison only: src/token.rs.
+#[path = "token.rs"]
+pub mod token;
+
 /// EAD label for the owner-signed policy in EAD_2. PLACEHOLDER, not registered with IANA.
 /// Critical: a device that doesn't understand it must abort.
 pub const EAD_LABEL_POLICY: u16 = 22;

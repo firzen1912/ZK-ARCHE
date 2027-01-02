@@ -19,6 +19,10 @@
 //! | 1 record | owner id (8), CRED_I (u16 length + bytes, 1..=192), C (32, ristretto255), not-after, version |
 //! | 2 policy | owner id (8), network id, gateway id (32), version, not-after, role count (u8, 1..=16), roles (u64 each) |
 //! | 3 revocation | owner id (8), sequence, issued-at, kid count (u32), kids (u8 length + bytes, 1..=16 each, strictly ascending) |
+//! | 4 role token | owner id (8), SHA-256(CRED_I) (32), role, not-after, version |
+//!
+//! Kind 4 is not part of ZK-ARCHE: it is the non-private baseline ([`RoleToken`], `flow::token`),
+//! a signed statement of a device's role that the device shows in EAD_3. 130 bytes.
 //!
 //! Times are unix seconds. The owner id is the first 8 bytes of
 //! `SHA-256("zk-ead3/owner-id/v1" || owner public key)`: a label for lookups, not a security
@@ -52,6 +56,7 @@ const FORMAT_V1: u8 = 1;
 const KIND_RECORD: u8 = 1;
 const KIND_POLICY: u8 = 2;
 const KIND_REVOCATION: u8 = 3;
+const KIND_ROLE_TOKEN: u8 = 4;
 const HEADER_LEN: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +437,61 @@ impl RevocationList {
             sequence,
             issued_at,
             revoked,
+        })
+    }
+}
+
+/// Non-private baseline, not part of ZK-ARCHE: the owner signs "the device with this CRED_I has
+/// role `role`". The device sends it in EAD_3 and the gateway reads the role in the clear. It is
+/// bound to the credential (by its SHA-256), not to a session: EDHOC's MAC_3 shows that the
+/// sender holds that credential's key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleToken {
+    pub owner_id: OwnerId,
+    /// `SHA-256(CRED_I)` of the device the token is for.
+    pub cred_hash: [u8; 32],
+    pub role: u64,
+    /// Unix seconds; checked by gateways only.
+    pub not_after: u64,
+    pub version: u64,
+}
+
+impl RoleToken {
+    /// Encoded size: header, owner id, credential hash, three u64, signature.
+    pub const ENCODED_LEN: usize = HEADER_LEN + OWNER_ID_LEN + 32 + 8 + 8 + 8 + SIGNATURE_LEN;
+
+    /// `SHA-256(CRED_I)`, the credential binding a token carries.
+    pub fn cred_hash(cred_i: &[u8]) -> [u8; 32] {
+        Sha256::digest(cred_i).into()
+    }
+
+    pub fn sign(&self, owner: &OwnerKey) -> Result<Vec<u8>, OwnerError> {
+        let mut b = header(KIND_ROLE_TOKEN, owner, &self.owner_id)?;
+        b.extend_from_slice(&self.cred_hash);
+        b.extend_from_slice(&self.role.to_be_bytes());
+        b.extend_from_slice(&self.not_after.to_be_bytes());
+        b.extend_from_slice(&self.version.to_be_bytes());
+        let wire = owner.seal(b);
+        debug_assert_eq!(wire.len(), Self::ENCODED_LEN);
+        Ok(wire)
+    }
+
+    pub fn verify(owner: &OwnerPublic, wire: &[u8]) -> Result<Self, OwnerError> {
+        if wire.len() != Self::ENCODED_LEN {
+            return Err(OwnerError::Encoding("role token length"));
+        }
+        let mut r = owner.open(wire, KIND_ROLE_TOKEN)?;
+        let cred_hash = r.array()?;
+        let role = r.u64()?;
+        let not_after = r.u64()?;
+        let version = r.u64()?;
+        r.finish()?;
+        Ok(Self {
+            owner_id: owner.id(),
+            cred_hash,
+            role,
+            not_after,
+            version,
         })
     }
 }
