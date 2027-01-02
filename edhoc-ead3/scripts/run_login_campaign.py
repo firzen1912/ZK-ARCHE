@@ -60,6 +60,9 @@ BRIDGE_PY = os.path.join(ROOT, ".venv-ble/bin/python")
 # Campaigns go to results/lora_login/<session>/<campaign>/ (never results/login/).
 FW_DIR_LORA = os.path.join(ROOT, "esp32/rust-login-lora")
 ELF_LORA = os.path.join(FW_DIR_LORA, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login-lora")
+# --transport lora --pq: experimental ML-KEM-768 login (src/pq.rs) over the same LoRa link (rust-login-lora transport).
+FW_DIR_LORA_PQ = os.path.join(ROOT, "esp32/rust-login-lora-pq")
+ELF_LORA_PQ = os.path.join(FW_DIR_LORA_PQ, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login-lora-pq")
 ELF_LORA_BRIDGE = os.path.join(ROOT, "esp32/rust-lora-bridge/target/xtensa-esp32s3-espidf/release/zk-ead3-lora-bridge")
 LORA_RADIO = ("sx1262 915.0MHz lora sf7 bw125 cr4/5 explicit_header crc=on preamble=8 sync=0x1424(private) "
               "tx_power_dbm=10 tcxo=1.8V(dio3) rfswitch=dio2+rxen(gpio6)")
@@ -147,17 +150,19 @@ def main():
                          "board on --bridge-port and scripts/lora_bridge.py; results/lora_login/<session>/")
     ap.add_argument("--session", default=datetime.datetime.now().strftime("%Y%m%d"),
                     help="--transport lora: results/lora_login/<session>/ folder (default: today's date)")
+    ap.add_argument("--max-load", type=float, default=1.5,
+                    help="--transport lora: refuse to start at or above this gateway 1-min load (raise only for smoke tests)")
     ap.add_argument("--bridge-port", default="/dev/ttyACM2", help="--transport lora: serial port of the LoRa bridge board")
     a = ap.parse_args()
     lora = a.transport == "lora"
     if lora:
-        if a.device != "esp32" or a.chip != "esp32s3" or a.board != "xiao" or a.pq:
-            sys.exit("--transport lora is only supported with esp32 --chip esp32s3 --board xiao, without --pq")
+        if a.device != "esp32" or a.chip != "esp32s3" or a.board != "xiao":
+            sys.exit("--transport lora is only supported with esp32 --chip esp32s3 --board xiao")
         if not os.path.exists(ELF_LORA_BRIDGE):
             sys.exit("build the bridge firmware first: cd esp32/rust-lora-bridge && cargo build --release")
         load1 = os.getloadavg()[0]
-        if load1 >= 1.5:
-            sys.exit(f"gateway 1-min load {load1:.2f} >= 1.5; wait until the host is quiet")
+        if load1 >= a.max_load:
+            sys.exit(f"gateway 1-min load {load1:.2f} >= {a.max_load}; wait until the host is quiet")
     classic = a.chip == "esp32"
     feather = a.board == "feather"
     if classic and a.device not in ("esp32", "esp32-ble"):
@@ -182,12 +187,12 @@ def main():
     if a.pq and a.device == "esp32":
         fw_dir, elf, mapf = FW_DIR_PQ, ELF_PQ, MAP_PQ
     if lora:
-        fw_dir, elf, mapf = FW_DIR_LORA, ELF_LORA, None
+        fw_dir, elf, mapf = (FW_DIR_LORA_PQ, ELF_LORA_PQ, None) if a.pq else (FW_DIR_LORA, ELF_LORA, None)
     runs = a.runs or (300 if ble else 100 if a.device == "esp32" else 1000)
     kind = f"roles{a.roles}" if a.roles else "plain"
     name = f"{a.device.replace('-', '')}{'classic' if classic else ''}{'feather' if feather else ''}{'pq' if a.pq else ''}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     if lora:
-        name = f"esp32lora_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        name = f"esp32lora{'pq' if a.pq else ''}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = os.path.join(ROOT, "results/lora_login", a.session, name) if lora else os.path.join(ROOT, "results/login", name)
     for d in ("owner", "gateway", "device"):
         os.makedirs(os.path.join(out, d))
@@ -206,7 +211,7 @@ def main():
         meta.append("chip=esp32 (classic ESP32-D0WD-V3, no PSRAM; firmware esp32/rust-login-esp32, Wi-Fi)")
     if a.pq:
         meta.append("pq=ml-kem-768 experimental login (src/pq.rs; gateway zkead serve --pq 1)"
-                    + (", firmware esp32/rust-login-pq" if a.device == "esp32" else ", client zkead connect --pq 1"))
+                    + (", firmware esp32/rust-login-lora-pq (LoRa)" if lora else ", firmware esp32/rust-login-pq" if a.device == "esp32" else ", client zkead connect --pq 1"))
     if lora:
         macs = {}
         for role, port in (("device", a.port), ("bridge", a.bridge_port)):

@@ -1,0 +1,273 @@
+(* ======================================================================
+   ZK-ARCHE device-to-device (mutual) login: EDHOC method 3 with
+     EAD_2 = owner-signed policy naming the RESPONDER's CRED_R (role set R, version)
+     EAD_3 = initiator's role proof, bound to sid = h(m1, m2) and CRED_I
+     EAD_4 = responder's role proof (label 24), bound to the SAME sid and to
+             its own CRED_R, under the SAME policy R; carried in message_4
+             (AEAD under K_4 from the session)
+   Model of src/flow.rs run_peer_initiator / run_peer_responder
+   (PeerProver = honest_peer_prover, PeerCheck = responder's owner-signed
+   record). ProVerif 2.05, Dolev-Yao network attacker.
+
+   Primitives and abstraction level are copied unchanged from zkarche.pv
+   (admission login). The only protocol additions are EAD_4 and the
+   initiator-side check of it:
+     - the initiator fetches an owner-signed record (cred, commitment),
+       requires cred = the CRED_R that MAC_2 authenticated   (*REC_PIN*)
+     - and verifies the EAD_4 proof against that commitment, the policy R
+       from EAD_2, sid, and CRED_R                            (*PEER_CHECK*)
+   The responder makes its proof with context (sid, CRED_R)   (*PROOF_R*)
+
+   Every device can act as initiator and as responder. The idealised proof
+   context has no initiator/responder label, exactly like
+   role_proof::challenge (DST, sid, device_cred, commitment, policy, ...).
+   ====================================================================== *)
+
+free c: channel.
+
+(* ---------------- Diffie-Hellman ---------------- *)
+type exponent.
+type G.
+const g: G [data].
+fun exp(G, exponent): G.
+fun g2b(G): bitstring [typeConverter].
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ---------------- Hash, KDF, MAC, AEAD ---------------- *)
+fun h(bitstring): bitstring.
+fun ext(bitstring, G): bitstring.
+fun kdf(bitstring, bitstring): bitstring.
+fun mac(bitstring, bitstring): bitstring.
+const lks2, lk3, lk4, lout, lexp: bitstring.
+const empty: bitstring.
+fun xenc(bitstring, bitstring): bitstring.
+reduc forall k: bitstring, m: bitstring; xdec(k, xenc(k, m)) = m.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+(* ---------------- Owner signatures ---------------- *)
+type skey.
+type spkey.
+fun spk(skey): spkey.
+fun sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey; checksign(sign(m, k), spk(k)) = m.
+reduc forall m: bitstring, k: skey; getmess(sign(m, k)) = m.
+
+(* ---------------- Roles, commitments, idealised NIZK ---------------- *)
+type role.
+const rA, rB, rC: role.
+const v1: bitstring.
+fun rs(role, role): bitstring [data].
+fun commit(role, bitstring): bitstring.
+fun zkp(role, bitstring, bitstring, bitstring, G): bitstring.
+reduc forall r: role, z: role, b: bitstring, s: bitstring, ci: G;
+        checkproof(zkp(r, b, rs(r, z), s, ci), commit(r, b), rs(r, z), s, ci) = true;
+  forall r: role, z: role, b: bitstring, s: bitstring, ci: G;
+        checkproof(zkp(r, b, rs(z, r), s, ci), commit(r, b), rs(z, r), s, ci) = true.
+reduc forall r: role, z: role; member(r, rs(r, z)) = true;
+  forall r: role, z: role; member(r, rs(z, r)) = true.
+
+(* ---------------- Events ---------------- *)
+event Enrolled(G, role).                                  (* owner signed record (cred, C) with role r *)
+event PolicySigned(G, bitstring, bitstring).              (* owner signed policy (CRED_R, R, version) *)
+event CorruptDev(G).                                      (* device EDHOC static key leaked *)
+event LeakRole(G).                                        (* device role secret (r, b) leaked *)
+(* initiator side *)
+event IniProves(G, G, bitstring, bitstring, bitstring).   (* CRED_I, CRED_R, R, version, sid *)
+event IniSent(G, G, bitstring, bitstring).                (* CRED_I, CRED_R, sid, R: sent m3 *)
+event Ead3Proof(G, bitstring).                            (* CRED_I, proof term sent in EAD_3 *)
+event IniAcceptPeer(G, G, bitstring, bitstring).          (* CRED_I, CRED_R, sid, R: EAD_4 verified *)
+event PeerProofOk(G, G, bitstring).                       (* CRED_I, CRED_R, proof term accepted as EAD_4 *)
+event IniKey(G, G, bitstring, bitstring).                 (* CRED_I, CRED_R, sid, exporter *)
+(* responder side *)
+event RespM2(G, bitstring, bitstring).                    (* CRED_R, sid, R *)
+event RespAccept(G, G, bitstring, bitstring).             (* CRED_I, CRED_R, sid, R: EAD_3 verified *)
+event RespProves(G, G, bitstring, bitstring).             (* CRED_R, CRED_I, R, sid: made EAD_4 proof *)
+event RespSent(G, G, bitstring, bitstring).               (* CRED_R, CRED_I, sid, R: sent m4 *)
+event RespKey(G, G, bitstring, bitstring).                (* CRED_I, CRED_R, sid, exporter *)
+
+(* ---------------- Queries ---------------- *)
+
+(* M0 sanity (expected FALSE = reachable): both sides of a mutual login complete. *)
+query ci: G, cr: G, s: bitstring, rr: bitstring; event(RespAccept(ci, cr, s, rr)).
+query ci: G, cr: G, s: bitstring, rr: bitstring; event(IniAcceptPeer(ci, cr, s, rr)).
+
+(* ---- (a) initiator accepts responder ---- *)
+(* Ma1 role-in-policy: an honest initiator accepts CRED_R under R = rs(a,z)
+   only if the owner enrolled CRED_R with role a or z. Holds even when the
+   responder device is fully corrupted (CR below). *)
+query ci: G, cr: G, s: bitstring, a: role, z: role;
+  event(IniAcceptPeer(ci, cr, s, rs(a, z))) ==> event(Enrolled(cr, a)) || event(Enrolled(cr, z)).
+
+(* Ma2 injective agreement: each acceptance corresponds to a distinct run
+   of the responder CRED_R that sent message_4 to this CRED_I, same sid, same
+   R, unless the responder's EDHOC key leaked. *)
+query ci: G, cr: G, s: bitstring, rr: bitstring;
+  inj-event(IniAcceptPeer(ci, cr, s, rr)) ==> inj-event(RespSent(cr, ci, s, rr)) || event(CorruptDev(cr)).
+
+(* Ma3 proof binding (responder): even with the responder's EDHOC key leaked
+   (split device SP), acceptance requires that the responder made its EAD_4
+   proof for this sid and R, unless its role secret leaked, or the session is
+   a self-session (CRED_I = CRED_R, see Mc_strict). *)
+query ci: G, cr: G, s: bitstring, rr: bitstring;
+  event(IniAcceptPeer(ci, cr, s, rr)) ==> event(RespProves(cr, ci, rr, s)) || event(LeakRole(cr)) || ci = cr.
+
+(* Ma4 the responder that the initiator accepts also admitted the initiator
+   in that session (mutual admission), unless its EDHOC key leaked. *)
+query ci: G, cr: G, s: bitstring, rr: bitstring;
+  event(IniAcceptPeer(ci, cr, s, rr)) ==> event(RespAccept(ci, cr, s, rr)) || event(CorruptDev(cr)).
+
+(* ---- (b) responder accepts initiator (admission properties in the mutual setting) ---- *)
+query ci: G, cr: G, s: bitstring, a: role, z: role;
+  event(RespAccept(ci, cr, s, rs(a, z))) ==> event(Enrolled(ci, a)) || event(Enrolled(ci, z)).
+query ci: G, cr: G, s: bitstring, rr: bitstring;
+  inj-event(RespAccept(ci, cr, s, rr)) ==> inj-event(IniSent(ci, cr, s, rr)) || event(CorruptDev(ci)).
+query ci: G, cr: G, s: bitstring, rr: bitstring, v: bitstring;
+  event(RespAccept(ci, cr, s, rr)) ==> event(IniProves(ci, cr, rr, v, s)) || event(LeakRole(ci)).
+(* policy authenticity and responder authentication as seen by the initiator *)
+query ci: G, cr: G, s: bitstring, rr: bitstring, v: bitstring;
+  event(IniProves(ci, cr, rr, v, s)) ==> event(PolicySigned(cr, rr, v)).
+query ci: G, cr: G, s: bitstring, rr: bitstring, v: bitstring;
+  event(IniProves(ci, cr, rr, v, s)) ==> event(RespM2(cr, s, rr)) || event(CorruptDev(cr)).
+
+(* ---- (c) no reflection ---- *)
+(* Mc: a proof term that any device CRED_X sent as its EAD_3 proof is accepted
+   as the EAD_4 proof of responder CRED_R only if CRED_X = CRED_R. *)
+query ci: G, cr: G, cx: G, p: bitstring;
+  event(PeerProofOk(ci, cr, p)) && event(Ead3Proof(cx, p)) ==> cx = cr.
+
+(* Mc_strict: Ma3 WITHOUT the self-session exception. FALSE would mean an
+   initiator accepted an EAD_4 proof that the responder never made as a
+   responder, i.e. its own EAD_3 proof was reflected back to it. *)
+query ci: G, cr: G, s: bitstring, rr: bitstring;
+  event(IniAcceptPeer(ci, cr, s, rr)) ==> event(RespProves(cr, ci, rr, s)) || event(LeakRole(cr)).
+
+(* ---- (d) session-key secrecy (EDHOC exporter) ---- *)
+query ci: G, cr: G, s: bitstring, k: bitstring;
+  event(IniKey(ci, cr, s, k)) && attacker(k) ==> event(CorruptDev(cr)).
+query ci: G, cr: G, s: bitstring, k: bitstring;
+  event(RespKey(ci, cr, s, k)) && attacker(k) ==> event(CorruptDev(ci)).
+
+(* ---------------- Peer initiator (run_peer_initiator) ---------------- *)
+let PeerInit(skI: exponent, r: role, b: bitstring, pkO: spkey) =
+  let credI = exp(g, skI) in
+  new x: exponent;
+  let gx = exp(g, x) in
+  out(c, gx);                                            (* message_1 *)
+  in(c, (gy: G, ct2: bitstring));                        (* message_2 *)
+  let th2 = h((gy, h(g2b(gx)))) in
+  let prk2e = ext(th2, exp(gy, x)) in
+  let (credR: G, mac2: bitstring, ead2: bitstring) = xdec(kdf(prk2e, (lks2, th2)), ct2) in
+  let prk3e2m = ext(prk2e, exp(credR, x)) in
+  if mac2 = mac(prk3e2m, (credR, th2, ead2)) then
+  let (=credR, rr: bitstring, v: bitstring) = checksign(ead2, pkO) in
+  if member(r, rr) = true then
+  let pt2 = (credR, mac2, ead2) in
+  let th3 = h((th2, pt2, credR)) in
+  let prk4e3m = ext(prk3e2m, exp(gy, skI)) in
+  let sid = h((gx, (gy, ct2))) in
+  let pi = zkp(r, b, rr, sid, credI) in
+  event IniProves(credI, credR, rr, v, sid);
+  event Ead3Proof(credI, pi);
+  out(c, pi);                                            (* attacker records every proof *)
+  let mac3 = mac(prk4e3m, (credI, th3, pi)) in
+  let pt3 = (credI, mac3, pi) in
+  let k3 = kdf(prk3e2m, (lk3, th3)) in
+  event IniSent(credI, credR, sid, rr);
+  out(c, aenc(k3, th3, pt3));                            (* message_3 *)
+  let th4 = h((th3, pt3, credI)) in
+  let k4 = kdf(prk4e3m, (lk4, th4)) in
+  let prkout = kdf(prk4e3m, (lout, th4)) in
+  in(c, m4: bitstring);                                  (* message_4 *)
+  let pi4 = adec(k4, th4, m4) in                         (* EAD_4 under AEAD K_4 *)
+  in(c, rec: bitstring);                                 (* PeerCheck: responder's record *)
+  let (=credR, cmR: bitstring) = checksign(rec, pkO) in  (*REC_PIN*)
+  if checkproof(pi4, cmR, rr, sid, credR) = true then    (*PEER_CHECK*)
+  event PeerProofOk(credI, credR, pi4);
+  event IniAcceptPeer(credI, credR, sid, rr);
+  let ex = kdf(prkout, lexp) in
+  event IniKey(credI, credR, sid, ex).
+
+(* ---------------- Peer responder (run_peer_responder) ---------------- *)
+let PeerResp(skR: exponent, r: role, b: bitstring, pol: bitstring, rr: bitstring, pkO: spkey) =
+  let credR = exp(g, skR) in
+  in(c, gx: G);                                          (* message_1 *)
+  new y: exponent;
+  let gy = exp(g, y) in
+  let th2 = h((gy, h(g2b(gx)))) in
+  let prk2e = ext(th2, exp(gx, y)) in
+  let prk3e2m = ext(prk2e, exp(gx, skR)) in
+  let mac2 = mac(prk3e2m, (credR, th2, pol)) in
+  let pt2 = (credR, mac2, pol) in
+  let ct2 = xenc(kdf(prk2e, (lks2, th2)), pt2) in
+  let sid = h((gx, (gy, ct2))) in
+  event RespM2(credR, sid, rr);
+  out(c, (gy, ct2));                                     (* message_2 *)
+  let th3 = h((th2, pt2, credR)) in
+  let k3 = kdf(prk3e2m, (lk3, th3)) in
+  in(c, m3: bitstring);                                  (* message_3 *)
+  let (credI: G, mac3: bitstring, pi: bitstring) = adec(k3, th3, m3) in
+  in(c, rec: bitstring);                                 (* initiator's record *)
+  let (=credI, cm: bitstring) = checksign(rec, pkO) in
+  let prk4e3m = ext(prk3e2m, exp(credI, y)) in
+  if mac3 = mac(prk4e3m, (credI, th3, pi)) then
+  if checkproof(pi, cm, rr, sid, credI) = true then
+  event RespAccept(credI, credR, sid, rr);
+  let pi4 = zkp(r, b, rr, sid, credR) in                 (*PROOF_R*)
+  event RespProves(credR, credI, rr, sid);
+  out(c, pi4);                                           (* attacker records every proof *)
+  let pt3 = (credI, mac3, pi) in
+  let th4 = h((th3, pt3, credI)) in
+  let k4 = kdf(prk4e3m, (lk4, th4)) in
+  let prkout = kdf(prk4e3m, (lout, th4)) in
+  let ex = kdf(prkout, lexp) in
+  event RespSent(credR, credI, sid, rr);
+  event RespKey(credI, credR, sid, ex);
+  out(c, aenc(k4, th4, pi4)).                            (* message_4 with EAD_4 *)
+
+(* ---------------- Owner enrolment and system ---------------- *)
+process
+  new skO: skey;
+  let pkO = spk(skO) in
+  out(c, pkO);
+  (* HA (rA), HC (rC) honest; SP (rA): EDHOC key leaked, role secret not;
+     CR (rC): fully corrupted (EDHOC key and role opening). *)
+  new skHA: exponent; new bHA: bitstring;
+  new skHC: exponent; new bHC: bitstring;
+  new skSP: exponent; new bSP: bitstring;
+  new skCR: exponent; new bCR: bitstring;
+  let cHA = exp(g, skHA) in
+  let cHC = exp(g, skHC) in
+  let cSP = exp(g, skSP) in
+  let cCR = exp(g, skCR) in
+  out(c, (cHA, cHC, cSP, cCR));
+  event Enrolled(cHA, rA);
+  event Enrolled(cHC, rC);
+  event Enrolled(cSP, rA);
+  event Enrolled(cCR, rC);
+  out(c, ( sign((cHA, commit(rA, bHA)), skO),
+           sign((cHC, commit(rC, bHC)), skO),
+           sign((cSP, commit(rA, bSP)), skO),
+           sign((cCR, commit(rC, bCR)), skO) ));        (* device records, public *)
+  (* One owner-signed policy per device, naming it as responder. CR's policy
+     excludes CR's own role rC. *)
+  event PolicySigned(cHA, rs(rA, rB), v1);
+  let polHA = sign((cHA, rs(rA, rB), v1), skO) in
+  event PolicySigned(cHC, rs(rB, rC), v1);
+  let polHC = sign((cHC, rs(rB, rC), v1), skO) in
+  event PolicySigned(cSP, rs(rA, rB), v1);
+  let polSP = sign((cSP, rs(rA, rB), v1), skO) in
+  event PolicySigned(cCR, rs(rA, rB), v1);
+  let polCR = sign((cCR, rs(rA, rB), v1), skO) in
+  out(c, (polHA, polHC, polSP, polCR));                 (* public *)
+  event CorruptDev(cSP);
+  out(c, skSP);
+  event CorruptDev(cCR);
+  event LeakRole(cCR);
+  out(c, (skCR, bCR));
+  (   (!PeerInit(skHA, rA, bHA, pkO))
+    | (!PeerInit(skHC, rC, bHC, pkO))
+    | (!PeerInit(skSP, rA, bSP, pkO))
+    | (!PeerResp(skHA, rA, bHA, polHA, rs(rA, rB), pkO))
+    | (!PeerResp(skHC, rC, bHC, polHC, rs(rB, rC), pkO))
+    | (!PeerResp(skSP, rA, bSP, polSP, rs(rA, rB), pkO)) )

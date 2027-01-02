@@ -2,7 +2,10 @@
 """ZK-ARCHE logins over Thread or Zigbee (IEEE 802.15.4, XIAO ESP32-C6 pair) against `zkead serve` on this host.
 
 Usage (from zk-ead3/):  . ~/export-esp.sh && python3 -I scripts/run_154_campaign.py thread|zigbee --roles 0|2|4
-        [--runs 100] [--warmup 3] [--session NAME] [--device NAME] [--node NAME] [--snapshot DIR]
+        [--runs 100] [--warmup 3] [--session NAME] [--device NAME] [--node NAME] [--snapshot DIR] [--pq] [--udev-only]
+--pq (thread only, needs --roles): experimental ML-KEM-768 login (src/pq.rs), device esp32/rust-login-thread-pq,
+gateway zkead serve --pq 1; campaign name threadpq_rolesN_<time>.
+--udev-only: find board ports by udev ID_SERIAL_SHORT only (no boards.py call).
 Thread: device esp32/rust-login-thread (default xiao-c6-a), node esp32/rust-thread-node (default xiao-c6-b).
 Zigbee: device esp32/rust-login-zigbee (default xiao-c6-c), node esp32/rust-zigbee-node (default xiao-c6-d).
 Node <-> USB serial <-> scripts/radio154_bridge.py <-> TCP 127.0.0.1:<port> `zkead serve` (gateway code unchanged).
@@ -28,8 +31,8 @@ CFG = {
 TARGET = "target/riscv32imac-esp-espidf/release"
 
 
-def port_of(name):
-    p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "esp32/boards/boards.py"), "--port", name],
+def port_of(name, udev_only=False):
+    p = "" if udev_only else subprocess.run([sys.executable, "-I", os.path.join(ROOT, "esp32/boards/boards.py"), "--port", name],
                        text=True, capture_output=True).stdout.strip()
     if p.startswith("/dev/"):
         return p
@@ -46,11 +49,11 @@ def port_of(name):
     return ""
 
 
-def wait_quiet(limit_s=1800):
+def wait_quiet(limit_s=1800, max_load=1.5):
     t = time.time()
-    while os.getloadavg()[0] >= 1.5:
+    while os.getloadavg()[0] >= max_load:
         if time.time() - t > limit_s:
-            sys.exit(f"gateway 1-min load {os.getloadavg()[0]:.2f} >= 1.5 for {limit_s} s; not starting")
+            sys.exit(f"gateway 1-min load {os.getloadavg()[0]:.2f} >= {max_load} for {limit_s} s; not starting")
         time.sleep(15)
     return os.getloadavg()[0]
 
@@ -65,16 +68,23 @@ def main():
     ap.add_argument("--device")
     ap.add_argument("--node")
     ap.add_argument("--snapshot", default=os.path.join(ROOT, "results/interop/_snapshot"))
+    ap.add_argument("--pq", action="store_true", help="thread only: experimental ML-KEM-768 login (esp32/rust-login-thread-pq)")
+    ap.add_argument("--max-load", type=float, default=1.5, help="wait until the gateway 1-min load is below this (raise only for smoke tests)")
+    ap.add_argument("--udev-only", action="store_true", help="resolve ports by udev ID_SERIAL_SHORT only")
     ap.add_argument("--no-node-flash", action="store_true", help="node already runs the right firmware")
     a = ap.parse_args()
-    c = CFG[a.transport]
+    c = dict(CFG[a.transport])
+    if a.pq:
+        if a.transport != "thread" or not a.roles:
+            sys.exit("--pq needs thread and --roles")
+        c.update(fw="esp32/rust-login-thread-pq", elf="zk-ead3-esp32-login-thread-pq")
     a.device, a.node = a.device or c["device"], a.node or c["node"]
-    dport, nport = port_of(a.device), port_of(a.node)
+    dport, nport = port_of(a.device, a.udev_only), port_of(a.node, a.udev_only)
     if not dport or not nport:
         sys.exit(f"board not found: {a.device}={dport!r} {a.node}={nport!r}")
     Z = os.path.join(os.path.abspath(a.snapshot), "target/release/zkead")
     kind = f"roles{a.roles}" if a.roles else "plain"
-    name = f"{a.transport}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = f"{a.transport}{'pq' if a.pq else ''}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = os.path.join(ROOT, f"results/{a.transport}_login", a.session, name)
     for d in ("owner", "gateway", "device"):
         os.makedirs(os.path.join(out, d))
@@ -84,7 +94,7 @@ def main():
     fw_dir, node_dir = os.path.join(ROOT, c["fw"]), os.path.join(ROOT, c["node_fw"])
     elf, node_elf = os.path.join(fw_dir, TARGET, c["elf"]), os.path.join(node_dir, TARGET, c["node_elf"])
     meta = [f"campaign={name}", f"transport={a.transport}", f"made_by=python3 -I scripts/run_154_campaign.py {' '.join(sys.argv[1:])}",
-            f"mode={'edhoc+policy+role' if a.roles else 'edhoc'} n_roles={a.roles} enrolled_role={rlc.ROLE if a.roles else ''}",
+            f"mode={'edhoc+policy+role+mlkem768' if a.pq else 'edhoc+policy+role' if a.roles else 'edhoc'} n_roles={a.roles} enrolled_role={rlc.ROLE if a.roles else ''}",
             f"warmup={a.warmup} runs={a.runs}", f"device_board={a.device} port={dport}", f"node_board={a.node} port={nport}",
             f"gateway={rlc.GATEWAY_IP} host={os.uname().nodename} zkead={os.path.relpath(Z, ROOT)} zkead_sha256={rlc.sha256(Z)}",
             "snapshot_info=" + open(os.path.join(a.snapshot, "SNAPSHOT_INFO")).read().strip().replace("\n", " "),
@@ -92,6 +102,8 @@ def main():
             f"radio154_bridge_py_sha256={rlc.sha256(os.path.join(ROOT, 'scripts/radio154_bridge.py'))} frag_rs_sha256={rlc.sha256(os.path.join(ROOT, 'esp32/radio154-common/frag.rs'))}",
             "credentials=RFC 9529 test keys (public; measurement only)",
             "server_rows_note=server.csv run 0..warmup-1 are the warm-up logins"]
+    if a.pq:
+        meta.append(f"pq=ml-kem-768 experimental login (src/pq.rs; gateway zkead serve --pq 1), firmware {c['fw']}")
     srv_extra = []
     if a.roles:
         meta.append("zkead_owner=" + rlc.sh([Z, "owner", "--key", o("owner.key"), "--pub", o("owner.pub")]).split()[-1])
@@ -102,6 +114,8 @@ def main():
         for dst in (g("owner.pub"), dv("owner.pub")):
             open(dst, "wb").write(open(o("owner.pub"), "rb").read())
         srv_extra = ["--owner-pub", g("owner.pub"), "--policy", g("gw.policy"), "--record", g("dev.record")]
+        if a.pq:
+            srv_extra += ["--pq", "1"]
     open(dv("cred_i.bin"), "wb").write(rlc.testkey("CRED_I"))
     open(dv("i.key"), "wb").write(rlc.testkey("I"))
     open(dv("cred_r.bin"), "wb").write(rlc.testkey("CRED_R"))
@@ -134,7 +148,7 @@ def main():
         m = [l for l in r.stdout.splitlines() + r.stderr.splitlines() if "MAC address" in l]
         meta.append(f"flashed port={p} {m[0].strip() if m else ''}")
 
-    load1 = wait_quiet()
+    load1 = wait_quiet(max_load=a.max_load)
     meta += [f"gateway_load1_before={load1:.2f}", "uptime_gateway_before=" + rlc.sh(["uptime"]).strip()]
     server_csv = open(os.path.join(out, "server.csv"), "w")
     serve = subprocess.Popen([Z, "serve", f"0.0.0.0:{port}", "--count", str(total), *srv_extra, "--timing-csv", g("timing.csv")],

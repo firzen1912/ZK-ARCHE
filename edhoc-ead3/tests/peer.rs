@@ -316,3 +316,60 @@ fn plain_responder_without_ead4_is_rejected_by_peer_initiator() {
         "{i:?}"
     );
 }
+
+#[test]
+fn responder_with_initiators_own_credential_is_refused() {
+    // The attacker holds the device's EDHOC key (not its role opening) and answers as the device
+    // itself, so a proof it sends in EAD_4 is bound to the same credential as the device's EAD_3
+    // proof (self-session reflection, formal/zkarche_mutual.pv). The device must refuse the peer.
+    // The prover here uses the device's own secret, which makes EAD_4 verify exactly as a
+    // reflected EAD_3 proof would; only the credential check stops it.
+    let st = setup(1);
+    let pol = Policy {
+        owner_id: st.o.id(),
+        network_id: 1,
+        gateway: gateway_id(&bytes(CRED_I)),
+        version: 1,
+        not_after: LATER,
+        roles: RolePolicy::new(vec![1, 2]).unwrap(),
+    }
+    .sign(&st.o)
+    .unwrap();
+    let mut reg = Registry::default();
+    reg.insert_signed(&st.o.public(), &record(&st.o, &bytes(CRED_I), st.i_c), NOW)
+        .unwrap();
+    let rcfg = ResponderConfig {
+        policy: Some(GatewayPolicy::new(&st.o.public(), pol, &bytes(CRED_I), NOW).unwrap()),
+        now: Some(NOW),
+        ..ResponderConfig::plain(key(I), bytes(CRED_I), reg)
+    };
+    let icfg = InitiatorConfig {
+        i: key(I),
+        cred_i: bytes(CRED_I),
+        cred_r: Some(bytes(CRED_I)),
+        role: Some(RoleClaim {
+            secret: st.i_secret.clone(),
+            commitment: st.i_c,
+            owner: st.o.public(),
+            k_min: 1,
+        }),
+    };
+    let peer = PeerCheck::new(&st.o.public(), &record(&st.o, &bytes(CRED_I), st.i_c)).unwrap();
+    let prover = honest(st.i_secret.clone(), st.i_c);
+    let (mut a, mut b) = pair();
+    let server = thread::spawn(move || {
+        let r = run_peer_responder(&mut b, &rcfg, &prover);
+        drop(b);
+        r
+    });
+    let i = run_peer_initiator(&mut a, &icfg, &mut VersionStore::default(), &peer);
+    drop(a);
+    let _ = server.join().unwrap();
+    assert!(
+        matches!(
+            i,
+            Err(FlowError::Rejected("peer presents our own credential"))
+        ),
+        "{i:?}"
+    );
+}

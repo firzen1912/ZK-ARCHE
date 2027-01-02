@@ -684,6 +684,12 @@ fn initiator_inner_peer(
     };
     let valid_cred_r = credential_check_or_fetch(pinned_r, id_cred_r).map_err(edhoc("CRED_R"))?;
     let cred_r_bytes = valid_cred_r.bytes.as_slice().to_vec();
+    // Mutual login: a responder presenting the initiator's own credential could send back the
+    // initiator's EAD_3 proof as its EAD_4 proof (both bound to the same credential), so refuse it.
+    // Found with the ProVerif model formal/zkarche_mutual.pv (fixed: zkarche_mutual_fix_noself.pv).
+    if peer.is_some() && cred_r_bytes == cfg.cred_i {
+        return Err(FlowError::Rejected("peer presents our own credential"));
+    }
     if let Some(p) = &policy {
         if p.gateway != owner::gateway_id(valid_cred_r.bytes.as_slice()) {
             return Err(FlowError::Rejected("policy names another gateway"));
