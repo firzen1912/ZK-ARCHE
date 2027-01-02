@@ -1,6 +1,52 @@
 {
- "10:b4:1d:e8:87:b8": {"name": "xiao-s3-a", "board": "Seeed XIAO ESP32S3 Plus", "notes": "the paper's ESP32-S3 (admission, BLE campaigns)"},
- "d0:cf:13:26:f7:a4": {"name": "xiao-s3-b", "board": "Seeed XIAO ESP32S3 Plus", "notes": "second unit; Wi-Fi -77 dBm on 2026-12-29"},
- "d0:cf:13:09:70:78": {"name": "feather-tft", "board": "Adafruit ESP32-S3 Reverse TFT Feather", "notes": "status display demo; not for timing"},
- "f4:65:0b:55:3b:3c": {"name": "esp32-classic-a", "board": "ESP32 devkit (CP2102), ESP32-D0WD-V3", "notes": "LX6 core, BT 4.2"}
+ "10:b4:1d:e8:87:b8": {
+  "name": "xiao-s3-a",
+  "board": "Seeed XIAO ESP32S3 Plus",
+  "notes": "the paper's ESP32-S3 (admission, BLE campaigns); Wio-SX1262 LoRa module attached (author, 2026-12-31)"
+ },
+ "d0:cf:13:26:f7:a4": {
+  "name": "xiao-s3-b",
+  "board": "Seeed XIAO ESP32S3 Plus",
+  "notes": "second unit; Wi-Fi -77 dBm on 2026-12-29; Wio-SX1262 LoRa module attached (author, 2026-12-31)"
+ },
+ "d0:cf:13:09:70:78": {
+  "name": "feather-tft",
+  "board": "Adafruit ESP32-S3 Reverse TFT Feather",
+  "notes": "status display demo; not for timing; unplugged 2026-12-31 to make room for C6 boards"
+ },
+ "f4:65:0b:55:3b:3c": {
+  "name": "esp32-classic-a",
+  "board": "Generic ESP32 devkit from Amazon (CP2102, ESP32-D0WD-V3)",
+  "notes": "LX6 core, BT 4.2"
+ },
+ "f4:65:0b:55:44:00": {
+  "name": "esp32-classic-b",
+  "board": "Generic ESP32 devkit from Amazon (CP2102, ESP32-D0WD-V3)",
+  "notes": "second classic unit, added 2026-12-31"
+ },
+ "f4:65:0b:56:25:f8": {
+  "name": "esp32-classic-c",
+  "board": "Generic ESP32 devkit from Amazon (CP2102, ESP32-D0WD-V3)",
+  "notes": "third classic unit, added 2026-12-31"
+ },
+ "10:bd:a3:ff:fe:b4:44:c0": {
+  "name": "xiao-c6-a",
+  "board": "Seeed XIAO ESP32C6",
+  "notes": "ESP32-C6FH4, 4 MB flash, 802.15.4 (Thread/Zigbee); Wio-SX1262 LoRa module stacked (author, 2026-12-31)"
+ },
+ "10:bd:a3:ff:fe:b4:44:9c": {
+  "name": "xiao-c6-b",
+  "board": "Seeed XIAO ESP32C6",
+  "notes": "second C6, added 2026-12-31; Wio-SX1262 LoRa module stacked (author)"
+ },
+ "10:bd:a3:ff:fe:b4:3b:78": {
+  "name": "xiao-c6-c",
+  "board": "Seeed XIAO ESP32C6",
+  "notes": "third C6, added 2026-12-31 (MAC from USB serial 10:BD:A3:B4:3B:78); no LoRa module"
+ },
+ "10:bd:a3:ff:fe:b4:23:94": {
+  "name": "xiao-c6-d",
+  "board": "Seeed XIAO ESP32C6",
+  "notes": "fourth C6, added 2026-12-31 (MAC from USB serial 10:BD:A3:B4:23:94); no LoRa module"
+ }
 }

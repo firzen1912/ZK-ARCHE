@@ -1,0 +1,26 @@
+[package]
+name = "zk-ead3-lora-check"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "Step 0: SX1262 (Wio-SX1262 for XIAO) radio check and LoRa ping-pong between two XIAO ESP32S3 boards"
+
+[[bin]]
+name = "zk-ead3-lora-check"
+harness = false
+
+[profile.release]
+opt-level = "s"
+debug = false
+
+[dependencies]
+esp-idf-svc = "0.54"
+log = "0.4"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+[patch.crates-io]
+# Same esp-idf-sys copy as esp32/rust-login (drops the libc::flock check that fails on ESP-IDF).
+esp-idf-sys = { path = "../rust-login/patches/esp-idf-sys" }

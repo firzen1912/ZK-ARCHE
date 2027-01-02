@@ -93,12 +93,29 @@ fn signed_multi_device_logins() {
             .lines()
             .skip(1)
             .map(|row| {
-                assert_eq!(row.split(',').count(), 14, "{row}");
+                assert_eq!(row.split(',').count(), 15, "{row}");
                 row.split(',').nth(1).unwrap().parse().unwrap()
             })
             .collect();
         ids.sort_unstable();
         assert_eq!(ids, (0..cases.len()).collect::<Vec<_>>());
+        // Last column: kid of the record each login matched (empty when rejected).
+        assert_eq!(
+            csv.lines().next().unwrap().split(',').next_back(),
+            Some("kid")
+        );
+        let mut kids: Vec<String> = csv
+            .lines()
+            .skip(1)
+            .map(|row| row.split(',').next_back().unwrap().to_string())
+            .collect();
+        let mut want: Vec<String> = cases
+            .iter()
+            .map(|&(i, _, ok)| if ok { format!("0{i}") } else { String::new() })
+            .collect();
+        kids.sort();
+        want.sort();
+        assert_eq!(kids, want, "{csv}");
         for (row, &(_, _, ok)) in csv.lines().skip(1).zip(cases) {
             assert_eq!(
                 row.split(',').nth(4),
@@ -115,8 +132,21 @@ fn signed_multi_device_logins() {
     );
     let timings = std::fs::read_to_string(dir.join("timing.csv")).unwrap();
     assert_eq!(timings.lines().count(), 5);
+    assert!(timings.starts_with("run,peer,accepted_us,start_us,end_us,queue_us,kid\n"));
+    let mut kids: Vec<&str> = timings
+        .lines()
+        .skip(1)
+        .map(|r| r.rsplit(',').next().unwrap())
+        .collect();
+    kids.sort_unstable();
+    assert_eq!(kids, ["", "", "01", "02"]);
     for row in timings.lines().skip(1) {
-        let t: Vec<u64> = row.split(',').skip(2).map(|n| n.parse().unwrap()).collect();
+        let t: Vec<u64> = row
+            .split(',')
+            .skip(2)
+            .take(4)
+            .map(|n| n.parse().unwrap())
+            .collect();
         assert!(t[0] <= t[1] && t[1] <= t[2]);
         assert!((t[1] - t[0]).abs_diff(t[3]) <= 1);
     }

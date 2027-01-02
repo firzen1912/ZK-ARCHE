@@ -1,0 +1,28 @@
+[package]
+name = "zk-ead3-zigbee-node"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "Gateway-side Zigbee node (XIAO ESP32-C6, coordinator): relays APS frames to/from USB serial for scripts/zigbee_bridge.py"
+
+[[bin]]
+name = "zk-ead3-zigbee-node"
+harness = false
+
+[profile.release]
+opt-level = "s"
+debug = false
+
+[dependencies]
+esp-idf-svc = "0.54"
+log = "0.4"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+[patch.crates-io]
+esp-idf-sys = { path = "../rust-login/patches/esp-idf-sys" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../radio154-common/zigbee_glue"]

@@ -1,0 +1,37 @@
+[package]
+name = "zk-ead3-esp32-leakage"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "ESP32-S3 dudect-style timing-leakage test of role_proof::prove (true role drawn at random per sample)"
+
+[[bin]]
+name = "zk-ead3-esp32-leakage"
+harness = false
+
+# Same release profile as esp32/rust (the E2 bench) and esp32/rust-login (the measured logins).
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+zk-ead3 = { path = "../.." }
+esp-idf-svc = "0.54"
+rand = "0.8"
+log = "0.4"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+# Same patched lakers and esp-idf-sys as esp32/rust.
+[patch.crates-io]
+lakers = { path = "../../vendor/lakers" }
+lakers-shared = { path = "../../vendor/lakers-shared" }
+esp-idf-sys = { path = "../rust/patches/esp-idf-sys" }

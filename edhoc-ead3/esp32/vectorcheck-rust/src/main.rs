@@ -102,7 +102,7 @@ fn check(v: &Case) -> Result<usize, (&'static str, usize)> {
 fn main() {
     sys::link_patches();
     let mhz = unsafe { sys::esp_rom_get_cpu_ticks_per_us() };
-    println!("# vectorcheck impl=rust chip=esp32s3 cpu_mhz={mhz}");
+    println!("# vectorcheck impl=rust chip={} target_arch={} cpu_mhz={mhz}", option_env!("MCU").unwrap_or("esp32s3"), std::env::consts::ARCH);
     println!("# idf={} build=release opt-level=3", env!("ESP_IDF_VERSION", "unknown"));
     println!("# vectors_sha256={} cases={}", vectors::JSON_SHA256, vectors::CASES.len());
 

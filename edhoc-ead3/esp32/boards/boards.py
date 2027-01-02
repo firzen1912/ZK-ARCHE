@@ -34,7 +34,7 @@ def probe(dev):
     except subprocess.TimeoutExpired:
         return {"error": "esptool timeout"}
     info = {}
-    for key, pat in (("chip", r"Chip is (.+)"), ("features", r"Features: (.+)"), ("mac", r"MAC: ([0-9a-f:]{17})"),
+    for key, pat in (("chip", r"Chip is (.+)"), ("features", r"Features: (.+)"), ("mac", r"MAC: ([0-9a-f:]{17}(?::[0-9a-f]{2}:[0-9a-f]{2})?)"),
                      ("flash", r"Detected flash size: (\S+)")):
         m = re.search(pat, out)
         if m:

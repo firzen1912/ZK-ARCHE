@@ -3,6 +3,7 @@
 // commitment, the session id, the proof bytes from the recorded draws, verification, and that
 // every negative proof is rejected. One line per vector, then '# VECTORS PASS n/n' (or FAIL) and
 // '# DONE'. No timing, no randomness.
+#include "sdkconfig.h"
 #include "esp_chip_info.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
@@ -53,7 +54,7 @@ void app_main(void) {
     puts("# VECTORS FAIL sodium_init\n# DONE");
     return;
   }
-  printf("# vectorcheck impl=c chip=esp32s3 rev=%u cores=%u cpu_mhz=%u\n",
+  printf("# vectorcheck impl=c chip=" CONFIG_IDF_TARGET " rev=%u cores=%u cpu_mhz=%u\n",
          chip.revision, chip.cores, (unsigned)esp_rom_get_cpu_ticks_per_us());
   printf("# idf=%s libsodium=%s compiler=gcc-%s\n", esp_get_idf_version(),
          sodium_version_string(), __VERSION__);

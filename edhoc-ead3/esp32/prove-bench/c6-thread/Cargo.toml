@@ -1,0 +1,35 @@
+[package]
+name = "prove-bench-c6-thread"
+version = "0.1.0"
+edition = "2021"
+resolver = "2"
+publish = false
+description = "Two-role proof benchmark"
+
+[[bin]]
+name = "prove-bench-c6-thread"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+
+[dependencies]
+zk-ead3 = { path = "../../.." }
+esp-idf-svc = "0.54"
+rand = "0.8"
+log = "0.4"
+curve25519-dalek = "4.1"
+
+[build-dependencies]
+embuild = "0.33.7"
+
+[patch.crates-io]
+lakers = { path = "../../../vendor/lakers" }
+lakers-shared = { path = "../../../vendor/lakers-shared" }
+esp-idf-sys = { path = "../../rust-login/patches/esp-idf-sys" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["../../radio154-common/thread_glue"]
