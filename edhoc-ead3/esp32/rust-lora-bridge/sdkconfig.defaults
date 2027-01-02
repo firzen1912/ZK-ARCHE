@@ -1,0 +1,11 @@
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_PM_ENABLE=n
+# Seeed XIAO ESP32S3 Plus: ESP32-S3R8 with 8 MB octal PSRAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+# The ESP32's own 2.4 GHz radio is not used; LoRa goes through the SX1262 on SPI.
+CONFIG_ESP_WIFI_ENABLED=n
+# 1 ms ticks so the 1 ms radio polling sleeps yield to FreeRTOS instead of busy-waiting.
+CONFIG_FREERTOS_HZ=1000

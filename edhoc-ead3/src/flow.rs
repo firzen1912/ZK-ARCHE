@@ -8,7 +8,7 @@
 
 use crate::owner::{self, DeviceRecord, OwnerError, OwnerId, OwnerPublic, Policy, RevocationList};
 use crate::pq;
-use crate::role_proof::{self, ProofContext, ProofError, RoleSecret};
+use crate::role_proof::{self, ProofContext, ProofError, RolePolicy, RoleSecret};
 use curve25519_dalek::ristretto::RistrettoPoint;
 use lakers::{
     credential_check_or_fetch, Credential, CredentialTransfer, EADItem, EDHOCMethod, EDHOCSuite,
@@ -26,6 +26,9 @@ pub const EAD_LABEL_POLICY: u16 = 22;
 /// IANA. lakers 0.8 encodes only labels 0..=23. Sent as critical: a gateway that doesn't
 /// understand it must abort rather than admit the device without checking the role.
 pub const EAD_LABEL_ROLE_PROOF: u16 = 23;
+/// EAD_4 label of the responder's own role proof in a device-to-device (peer) login
+/// ([`run_peer_initiator`] / [`run_peer_responder`]); not used by device-to-gateway logins.
+pub const EAD_LABEL_PEER_PROOF: u16 = 24;
 /// Largest transport frame accepted (bytes).
 pub const MAX_FRAME: usize = 4096;
 /// Largest allowed-role set usable inside EDHOC: the largest policy an owner signs. With 16
@@ -495,6 +498,9 @@ pub struct InitiatorReport {
     pub prove: Duration,
     pub total: Duration,
     pub exporter: [u8; 16],
+    /// Peer logins only: size of EAD_4 (the responder's role proof) and its verification time.
+    pub ead4_len: usize,
+    pub peer_verify: Duration,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -505,6 +511,80 @@ pub struct ResponderReport {
     pub verify: Duration,
     pub total: Duration,
     pub exporter: [u8; 16],
+    /// Raw kid of the enrolled record this login matched (logging only; set after the clock stops).
+    pub kid: Vec<u8>,
+    /// Peer logins only: size of EAD_4 (this responder's own role proof) and the time to make it.
+    pub ead4_len: usize,
+    pub prove4: Duration,
+}
+
+/// Device-to-device (peer) login, responder side: makes the responder's own role proof for EAD_4 from
+/// (session id, the responder's CRED_R, the policy's roles). [`honest_peer_prover`] is the real one;
+/// tests and negative experiments can pass a different one.
+pub type PeerProver<'a> = &'a dyn Fn(&[u8; 32], &[u8], &RolePolicy) -> Result<Vec<u8>, FlowError>;
+
+/// The responder proves its own enrolled role (claim) is in the policy, bound to this session and its
+/// CRED_R (so the initiator's proof, bound to CRED_I, can't be reflected back).
+pub fn honest_peer_prover(
+    claim: &RoleClaim,
+) -> impl Fn(&[u8; 32], &[u8], &RolePolicy) -> Result<Vec<u8>, FlowError> + '_ {
+    move |sid, cred_r, roles| {
+        let ctx = ProofContext {
+            session_id: sid,
+            device_cred: cred_r,
+        };
+        Ok(role_proof::prove(
+            &mut OsRng,
+            roles,
+            &claim.secret,
+            &claim.commitment,
+            &ctx,
+        )?)
+    }
+}
+
+/// Device-to-device (peer) login, initiator side: the responder's owner-signed record (enrolled with
+/// its CRED_R as the credential) and the owner it must belong to.
+pub struct PeerCheck {
+    pub record: DeviceRecord,
+}
+
+impl PeerCheck {
+    /// Checks the owner's signature on the responder's record.
+    pub fn new(owner: &OwnerPublic, record_wire: &[u8]) -> Result<Self, FlowError> {
+        Ok(PeerCheck {
+            record: DeviceRecord::verify(owner, record_wire)?,
+        })
+    }
+}
+
+/// Mutual (device-to-device) login, initiator side: [`run_initiator`] plus the responder's role proof
+/// in EAD_4, verified against `peer`'s record commitment and the same owner-signed policy the responder
+/// sent in EAD_2 (which also names the responder's CRED_R). Both devices thus prove role membership
+/// under one owner policy in ONE EDHOC session. Fails if EAD_4 is missing or does not verify.
+pub fn run_peer_initiator(
+    ch: &mut impl Channel,
+    cfg: &InitiatorConfig,
+    versions: &mut VersionStore,
+    peer: &PeerCheck,
+) -> Result<InitiatorReport, FlowError> {
+    if cfg.role.is_none() {
+        return Err(FlowError::Rejected("peer login needs a role"));
+    }
+    initiator_inner_peer(ch, cfg, versions, None, Some(peer)).map(|(rep, _)| rep)
+}
+
+/// Mutual (device-to-device) login, responder side: [`run_responder`] (verifies the initiator's
+/// record and role proof) plus this responder's own role proof in EAD_4 from `prover`.
+pub fn run_peer_responder(
+    ch: &mut impl Channel,
+    cfg: &ResponderConfig,
+    prover: PeerProver,
+) -> Result<ResponderReport, FlowError> {
+    if cfg.policy.is_none() {
+        return Err(FlowError::Rejected("peer login needs a policy"));
+    }
+    responder_inner_peer(ch, cfg, None, Some(prover)).map(|(rep, _)| rep)
 }
 
 fn crypto() -> lakers_crypto_rustcrypto::Crypto<OsRng> {
@@ -534,7 +614,17 @@ pub(crate) fn initiator_inner(
     ch: &mut impl Channel,
     cfg: &InitiatorConfig,
     versions: &mut VersionStore,
+    pq: Option<&mut pq::Exchange>,
+) -> Result<(InitiatorReport, DeviceSession), FlowError> {
+    initiator_inner_peer(ch, cfg, versions, pq, None)
+}
+
+fn initiator_inner_peer(
+    ch: &mut impl Channel,
+    cfg: &InitiatorConfig,
+    versions: &mut VersionStore,
     mut pq: Option<&mut pq::Exchange>,
+    peer: Option<&PeerCheck>,
 ) -> Result<(InitiatorReport, DeviceSession), FlowError> {
     let start = Instant::now();
     let mut rep = InitiatorReport::default();
@@ -593,6 +683,7 @@ pub(crate) fn initiator_inner(
         }
     };
     let valid_cred_r = credential_check_or_fetch(pinned_r, id_cred_r).map_err(edhoc("CRED_R"))?;
+    let cred_r_bytes = valid_cred_r.bytes.as_slice().to_vec();
     if let Some(p) = &policy {
         if p.gateway != owner::gateway_id(valid_cred_r.bytes.as_slice()) {
             return Err(FlowError::Rejected("policy names another gateway"));
@@ -662,8 +753,30 @@ pub(crate) fn initiator_inner(
     let (mut done, ead_4) = initiator
         .process_message_4(&m4)
         .map_err(edhoc("process message_4"))?;
-    if ead_4.is_some() {
-        return Err(FlowError::Rejected("unexpected EAD_4"));
+    match (peer, &ead_4, &policy) {
+        (None, None, _) => {}
+        (None, Some(_), _) => return Err(FlowError::Rejected("unexpected EAD_4")),
+        (Some(_), None, _) => return Err(FlowError::Rejected("missing peer role proof")),
+        (Some(_), Some(_), None) => return Err(FlowError::Rejected("peer login without policy")),
+        (Some(pc), Some(item), Some(p)) => {
+            // The responder's record must be for the CRED_R MAC_2 authenticated, of the policy's owner.
+            let t = Instant::now();
+            rep.ead4_len = ead_len(item);
+            let proof = decode_ead(EAD_LABEL_PEER_PROOF, item)?;
+            if pc.record.owner_id != p.owner_id {
+                return Err(FlowError::Rejected("peer of another owner"));
+            }
+            if pc.record.cred_i != cred_r_bytes {
+                return Err(FlowError::Rejected("peer record is for another credential"));
+            }
+            let sid = role_proof::session_id(m1.as_slice(), &m2_raw);
+            let ctx = ProofContext {
+                session_id: &sid,
+                device_cred: &cred_r_bytes,
+            };
+            role_proof::verify(&p.roles, &pc.record.commitment, &ctx, &proof)?;
+            rep.peer_verify = t.elapsed();
+        }
     }
     if let Some(x) = pq {
         let mut exp = done.edhoc_exporter(pq::EXPORT_LABEL, pq::EXPORT_CONTEXT, 32);
@@ -703,7 +816,16 @@ pub fn run_responder_session(
 pub(crate) fn responder_inner(
     ch: &mut impl Channel,
     cfg: &ResponderConfig,
+    pq: Option<&mut pq::Exchange>,
+) -> Result<(ResponderReport, GatewaySession), FlowError> {
+    responder_inner_peer(ch, cfg, pq, None)
+}
+
+fn responder_inner_peer(
+    ch: &mut impl Channel,
+    cfg: &ResponderConfig,
     mut pq: Option<&mut pq::Exchange>,
+    prover: Option<PeerProver>,
 ) -> Result<(ResponderReport, GatewaySession), FlowError> {
     let m1_raw = ch.recv()?;
     // Timed from the first message, like the initiator's clock starts before sending it.
@@ -851,8 +973,22 @@ pub(crate) fn responder_inner(
         }
     }
 
+    let ead_4 = match (prover, &cfg.policy) {
+        (Some(prove), Some(gp)) => {
+            let t = Instant::now();
+            let sid = role_proof::session_id(&m1_raw, m2.as_slice());
+            let item = encode_ead(
+                EAD_LABEL_PEER_PROOF,
+                &prove(&sid, &cfg.cred_r, &gp.policy.roles)?,
+            )?;
+            rep.prove4 = t.elapsed();
+            rep.ead4_len = ead_len(&item);
+            Some(item)
+        }
+        _ => None,
+    };
     let (mut done, m4) = responder
-        .prepare_message_4(&None)
+        .prepare_message_4(&ead_4)
         .map_err(edhoc("message_4"))?;
     ch.send(m4.as_slice())?;
     rep.msg_len[3] = m4.len;
@@ -865,6 +1001,7 @@ pub(crate) fn responder_inner(
         rep.exporter.copy_from_slice(&exp[..16]);
     }
     rep.total = start.elapsed();
+    rep.kid = entry.kid.clone();
     let role = match (&cfg.policy, &entry.record) {
         (Some(gp), Some(rec)) => Some(GatewayRole {
             policy: gp.policy.roles.clone(),

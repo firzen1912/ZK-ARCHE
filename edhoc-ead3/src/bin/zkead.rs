@@ -6,8 +6,9 @@
 //!                 [--not-after T] [--version V]]          device secret (+ owner-signed record),
 //!                                                         prints C (hex)
 //!   zkead policy  --owner-key FILE --out FILE (--roles N | --role-list 1,2,3)
-//!                 [--network ID] [--version V] [--not-after T]
+//!                 [--network ID] [--version V] [--not-after T] [--gateway-cred F]
 //!                                                         owner-signed policy for the test CRED_R
+//!                                                         (or for the responder credential in F)
 //!   zkead revoke  --owner-key FILE --out FILE --sequence S [--kids HEX,HEX] [--issued-at T]
 //!   zkead serve   ADDR [--owner-pub F --policy F --record F [--revocations F]
 //!                 [--max-revocation-age S] [--send-cred kid|value]] [--count K]
@@ -15,6 +16,11 @@
 //!   zkead connect ADDR [--owner-pub F --secret F [--k-min K] [--versions F]
 //!                 [--cred-r known|none]] [--runs K] [--pause-ms MS]
 //!                 [--reprove K --reprove-csv FILE]
+//!   zkead peer-serve ADDR --owner-pub F --policy F --record F[,F] --secret F [--count K]
+//!                 [--forge none|wrong-secret|role-outside|role-swap]  device-to-device login, responder side
+//!                 (RFC 9529 R key as its EDHOC identity; also proves its own role in EAD_4)
+//!   zkead peer-connect ADDR --owner-pub F --secret F --peer-record F [--cred-i F --key F] [--runs K]
+//!                                                         device-to-device login, initiator side
 //!   zkead bench   [--roles 1,2,4,8,16] [--runs K]          prove/verify/policy check, in-process
 //!   zkead reprove-bench [--roles 1,2,4,8,16] [--runs K] [--warmup W]
 //!                                                         one re-proof round trip, in-process
@@ -220,7 +226,11 @@ fn policy(args: &Args) -> Res<()> {
     let p = Policy {
         owner_id: k.id(),
         network_id: args.get("network", 1)?,
-        gateway: gateway_id(&bytes(CRED_R)),
+        // --gateway-cred FILE: a responder with its own credential (thread-lora d2d); default the test CRED_R.
+        gateway: gateway_id(&match args.opt.get("gateway-cred") {
+            Some(path) => std::fs::read(path)?,
+            None => bytes(CRED_R),
+        }),
         version: args.get("version", 1)?,
         not_after: args.get("not-after", unix_now() + YEAR)?,
         roles,
@@ -327,7 +337,7 @@ fn serve(args: &Args) -> Res<()> {
     let epoch = Instant::now();
     let timing = if let Some(path) = args.opt.get("timing-csv") {
         let mut file = std::fs::File::create(path)?;
-        writeln!(file, "run,peer,accepted_us,start_us,end_us,queue_us")?;
+        writeln!(file, "run,peer,accepted_us,start_us,end_us,queue_us,kid")?;
         Some(Mutex::new(file))
     } else {
         None
@@ -353,7 +363,8 @@ fn serve(args: &Args) -> Res<()> {
     if pq {
         println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us,keygen_us,decap_us");
     } else {
-        println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us");
+        // kid (hex) of the enrolled record a login matched; appended last so older parsers still work.
+        println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,verify_us,total_us,kid");
     }
     let mode = if pq {
         "edhoc+policy+role+mlkem768"
@@ -375,17 +386,15 @@ fn serve(args: &Args) -> Res<()> {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 zk_ead3::pq::run_responder(&mut ch, &cfg)
             }))
-            .unwrap_or_else(|_| {
-                Err(FlowError::Rejected(
-                    "internal panic while handling this connection",
-                ))
-            });
+            .unwrap_or(Err(FlowError::Rejected(
+                "internal panic while handling this connection",
+            )));
             if let Some(file) = &timing {
                 let end = epoch.elapsed();
                 let mut file = file.lock().unwrap();
                 writeln!(
                     file,
-                    "{run},{peer},{},{},{},{}",
+                    "{run},{peer},{},{},{},{},",
                     us(accepted),
                     us(start),
                     us(end),
@@ -412,17 +421,19 @@ fn serve(args: &Args) -> Res<()> {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             run_responder_session(&mut ch, &cfg)
         }))
-        .unwrap_or_else(|_| {
-            Err(FlowError::Rejected(
-                "internal panic while handling this connection",
-            ))
-        });
+        .unwrap_or(Err(FlowError::Rejected(
+            "internal panic while handling this connection",
+        )));
         if let Some(file) = &timing {
             let end = epoch.elapsed();
             let mut file = file.lock().unwrap();
+            let kid = outcome
+                .as_ref()
+                .map(|(r, _)| hex::encode(&r.kid))
+                .unwrap_or_default();
             writeln!(
                 file,
-                "{run},{peer},{},{},{},{}",
+                "{run},{peer},{},{},{},{},{kid}",
                 us(accepted),
                 us(start),
                 us(end),
@@ -432,7 +443,7 @@ fn serve(args: &Args) -> Res<()> {
         let session = match outcome {
             Ok((r, session)) => {
                 println!(
-                    "server,{run},{mode},{n},1,,{},{},{},{},{},{},{},{}",
+                    "server,{run},{mode},{n},1,,{},{},{},{},{},{},{},{},{}",
                     r.msg_len[0],
                     r.msg_len[1],
                     r.msg_len[2],
@@ -440,12 +451,13 @@ fn serve(args: &Args) -> Res<()> {
                     r.ead2_len,
                     r.ead3_len,
                     us(r.verify),
-                    us(r.total)
+                    us(r.total),
+                    hex::encode(&r.kid)
                 );
                 Some(session)
             }
             Err(e) => {
-                println!("server,{run},{mode},{n},0,\"{e}\",,,,,,,,");
+                println!("server,{run},{mode},{n},0,\"{e}\",,,,,,,,,");
                 None
             }
         };
@@ -615,7 +627,9 @@ fn connect(args: &Args) -> Res<()> {
                     us(r.encapsulate),
                     us(r.total)
                 ),
-                Err(e) => println!("client,{run},{pqmode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}"),
+                Err(e) => println!(
+                    "client,{run},{pqmode},,0,\"{e}\",,,,,,,,,,{connect_us},{cpu_us},{rss_kb}"
+                ),
             }
             std::io::stdout().flush()?;
             if let Some(p) = versions_path {
@@ -679,6 +693,169 @@ fn connect(args: &Args) -> Res<()> {
         if !pause.is_zero() {
             std::thread::sleep(pause);
         }
+    }
+    Ok(())
+}
+
+/// Device-to-device login, responder side (Task C, results/interop/d2d): like `serve` with a policy, plus
+/// this peer's own role proof in EAD_4. --forge (negative tests only): wrong-secret = prove with a secret
+/// whose commitment is NOT the one in this peer's owner-signed record; role-outside = this peer's role is
+/// not in the policy, so it proves membership in (policy roles + its role) instead (n+1 branches, so verifiers
+/// stop at the proof length); role-swap = this peer's role is not in the policy, so it proves membership in the
+/// policy list with the LAST policy role replaced by its own role: exactly n branches, the policy's proof length,
+/// so verifiers must reject it on the challenge equation (ProofError::Invalid), not on its length.
+fn peer_serve(args: &Args) -> Res<()> {
+    let addr = args
+        .pos
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "0.0.0.0:5690".into());
+    let count: u64 = args.get("count", u64::MAX)?;
+    let now = unix_now();
+    let owner = read_owner_pub(args.req("owner-pub")?)?;
+    let mut registry = Registry::default();
+    for file in args.req("record")?.split(',') {
+        registry.insert_signed(&owner, &std::fs::read(file)?, now)?;
+    }
+    let policy = GatewayPolicy::new(
+        &owner,
+        std::fs::read(args.req("policy")?)?,
+        &bytes(CRED_R),
+        now,
+    )?;
+    let n = policy.policy().roles.len();
+    let cfg = ResponderConfig {
+        policy: Some(policy),
+        ..ResponderConfig::plain(key(R), bytes(CRED_R), registry)
+    };
+    let (secret, commitment) = read_secret(args.req("secret")?)?;
+    let claim = RoleClaim {
+        secret,
+        commitment,
+        owner,
+        k_min: DEFAULT_K_MIN,
+    };
+    let forge = args.get("forge", "none".to_string())?;
+    let honest = honest_peer_prover(&claim);
+    let outside =
+        |sid: &[u8; 32], cred_r: &[u8], roles: &RolePolicy| -> Result<Vec<u8>, FlowError> {
+            let mut list = roles.roles().to_vec();
+            list.push(claim.secret.role);
+            let wider = RolePolicy::new(list).map_err(FlowError::Proof)?;
+            let ctx = ProofContext {
+                session_id: sid,
+                device_cred: cred_r,
+            };
+            Ok(role_proof::prove(
+                &mut OsRng,
+                &wider,
+                &claim.secret,
+                &claim.commitment,
+                &ctx,
+            )?)
+        };
+    let swap = |sid: &[u8; 32], cred_r: &[u8], roles: &RolePolicy| -> Result<Vec<u8>, FlowError> {
+        let mut list = roles.roles().to_vec();
+        if list.contains(&claim.secret.role) {
+            return Err(FlowError::Proof(role_proof::ProofError::BadPolicy));
+        }
+        *list.last_mut().expect("policy is never empty") = claim.secret.role;
+        let swapped = RolePolicy::new(list).map_err(FlowError::Proof)?;
+        let ctx = ProofContext {
+            session_id: sid,
+            device_cred: cred_r,
+        };
+        Ok(role_proof::prove(
+            &mut OsRng,
+            &swapped,
+            &claim.secret,
+            &claim.commitment,
+            &ctx,
+        )?)
+    };
+    let prover: PeerProver = match forge.as_str() {
+        "none" | "wrong-secret" => &honest,
+        "role-outside" => &outside,
+        "role-swap" => &swap,
+        v => {
+            return Err(format!("--forge none|wrong-secret|role-outside|role-swap, not {v}").into())
+        }
+    };
+    let listener = TcpListener::bind(&addr)?;
+    eprintln!(
+        "peer serving on {addr}, roles={n}, own_role={} forge={forge}",
+        claim.secret.role
+    );
+    println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,ead4,verify_us,prove4_us,total_us,kid,peer,forge");
+    for run in 0..count {
+        let (stream, peer) = listener.accept()?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut ch = Framed(stream);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_peer_responder(&mut ch, &cfg, prover)
+        }))
+        .unwrap_or(Err(FlowError::Rejected(
+            "internal panic while handling this connection",
+        )));
+        match outcome {
+            Ok(r) => println!(
+                "peer-responder,{run},edhoc+policy+role+peer,{n},1,,{},{},{},{},{},{},{},{},{},{},{},{peer},{forge}",
+                r.msg_len[0], r.msg_len[1], r.msg_len[2], r.msg_len[3], r.ead2_len, r.ead3_len, r.ead4_len,
+                us(r.verify), us(r.prove4), us(r.total), hex::encode(&r.kid)
+            ),
+            Err(e) => println!("peer-responder,{run},edhoc+policy+role+peer,{n},0,\"{e}\",,,,,,,,,,,,{peer},{forge}"),
+        }
+        std::io::stdout().flush()?;
+    }
+    Ok(())
+}
+
+/// Device-to-device login, initiator side (host version of the device firmware): verifies the
+/// responder's EAD_4 role proof against --peer-record (the responder's owner-signed record).
+fn peer_connect(args: &Args) -> Res<()> {
+    let addr = args
+        .pos
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1:5690".into());
+    let owner = read_owner_pub(args.req("owner-pub")?)?;
+    let (secret, commitment) = read_secret(args.req("secret")?)?;
+    let peer = PeerCheck::new(&owner, &std::fs::read(args.req("peer-record")?)?)?;
+    let cfg = InitiatorConfig {
+        i: match (args.opt.get("cred-i"), args.opt.get("key")) {
+            (None, None) => key(I),
+            (Some(_), Some(path)) => std::fs::read(path)?
+                .try_into()
+                .map_err(|_| "expected 32-byte initiator key")?,
+            _ => return Err("give --cred-i and --key together".into()),
+        },
+        cred_i: initiator_credential(args)?,
+        cred_r: Some(bytes(CRED_R)),
+        role: Some(RoleClaim {
+            secret,
+            commitment,
+            owner,
+            k_min: DEFAULT_K_MIN,
+        }),
+    };
+    let mut versions = VersionStore::default();
+    println!("side,run,mode,n_roles,ok,error,m1,m2,m3,m4,ead2,ead3,ead4,policy_us,prove_us,peer_verify_us,total_us,connect_us");
+    for run in 0..args.get("runs", 1u64)? {
+        let t = Instant::now();
+        let stream = TcpStream::connect(&addr)?;
+        let connect_us = us(t.elapsed());
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        match run_peer_initiator(&mut Framed(stream), &cfg, &mut versions, &peer) {
+            Ok(r) => println!(
+                "peer-initiator,{run},edhoc+policy+role+peer,{},1,,{},{},{},{},{},{},{},{},{},{},{},{connect_us}",
+                r.n_roles, r.msg_len[0], r.msg_len[1], r.msg_len[2], r.msg_len[3], r.ead2_len, r.ead3_len, r.ead4_len,
+                us(r.policy_check), us(r.prove), us(r.peer_verify), us(r.total)
+            ),
+            Err(e) => println!("peer-initiator,{run},edhoc+policy+role+peer,,0,\"{e}\",,,,,,,,,,,,{connect_us}"),
+        }
+        std::io::stdout().flush()?;
     }
     Ok(())
 }
@@ -1482,6 +1659,8 @@ fn main() {
         Some("revoke") => revoke(&args),
         Some("serve") => serve(&args),
         Some("connect") => connect(&args),
+        Some("peer-serve") => peer_serve(&args),
+        Some("peer-connect") => peer_connect(&args),
         Some("bench") => bench(&args),
         Some("reprove-bench") => reprove_bench(&args),
         Some("sizes") => sizes(&args),

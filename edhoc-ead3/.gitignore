@@ -29,3 +29,5 @@ __pycache__/
 esp32/**/components_*.lock
 esp32/**/dependencies.lock
 esp32/boards/inventory.json
+esp32/**/build-*/
+esp32/**/target-*/

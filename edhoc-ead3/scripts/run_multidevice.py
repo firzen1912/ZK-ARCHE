@@ -30,7 +30,22 @@ BOARDS = ROOT / "esp32/boards"
 SSH = ["ssh", "-i", os.path.expanduser("~/.ssh/id_ed25519_zkpi"),
        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
 CARGO = ["nice", "-n", "19", "cargo", "build", "--release"]
-FIRMWARE = {"esp32-wifi": "", "esp32-tft": "-tft", "esp32-ble": "-ble", "esp32c-wifi": "-esp32"}
+FIRMWARE = {"esp32-wifi": "", "esp32-tft": "-tft", "esp32-ble": "-ble", "esp32c-wifi": "-esp32", "esp32-lora": "-lora"}
+# esp32-lora: XIAO ESP32-S3 + Wio-SX1262 (esp32/rust-login-lora) through a LoRa bridge board ("bridge": board name,
+# esp32/rust-lora-bridge) and scripts/lora_bridge.py to the gateway on 127.0.0.1 (as scripts/run_login_campaign.py
+# --transport lora). One LoRa device per run (the bridge relays one login at a time).
+LORA_BRIDGE_ELF = ROOT / "esp32/rust-lora-bridge/target/xtensa-esp32s3-espidf/release/zk-ead3-lora-bridge"
+# IEEE 802.15.4 devices (XIAO ESP32-C6) through a gateway-side node board ("bridge": board name) and
+# scripts/radio154_bridge.py to the gateway on 127.0.0.1 (as scripts/run_154_campaign.py). One device per kind per run.
+RADIO154 = {
+    "esp32c6-thread": dict(fw="rust-login-thread", elf="zk-ead3-esp32-login-thread", node="rust-thread-node",
+                           node_elf="zk-ead3-thread-node", max_packet=1024, link="thread"),
+    "esp32c6-zigbee": dict(fw="rust-login-zigbee", elf="zk-ead3-esp32-login-zigbee", node="rust-zigbee-node",
+                           node_elf="zk-ead3-zigbee-node", max_packet=64, link="zigbee", partitions=True),
+}
+for _k in RADIO154:
+    FIRMWARE[_k] = None
+C6_TARGET = "target/riscv32imac-esp-espidf/release"
 # Classic ESP32 (ESP32-D0WD-V3) over Wi-Fi: esp32/rust-login-esp32, same code as rust-login, other target.
 CLASSIC = {"esp32c-wifi"}
 DEFAULT = [
@@ -53,12 +68,16 @@ def digest(path):
 def options():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--devices", type=Path, help="JSON array of {name, kind, host or board, role}. "
-                   "Kinds: pi, esp32-wifi, esp32-tft, esp32-ble (one BLE board), esp32c-wifi (classic ESP32).")
+                   "Kinds: pi, esp32-wifi, esp32-tft, esp32-ble (one BLE board), esp32c-wifi (classic ESP32), "
+                   "esp32-lora (one LoRa board; also needs \"bridge\": the bridge board's name).")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--runs", type=int, default=100)
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--gateway", type=ipaddress.IPv4Address, default="10.0.4.91")
     p.add_argument("--dry-run", action="store_true", help="local build and enrollment only")
+    p.add_argument("--wait-load", type=float, help="after builds and flashing, wait (up to 30 min) until the "
+                   "gateway's 1-min load average is below this before the logins start")
+    p.add_argument("--out-dir", type=Path, help="parent folder of this run's results folder (default results/multi)")
     a = p.parse_args()
     if a.workers < 1:
         p.error("--workers must be positive")
@@ -79,12 +98,22 @@ def options():
             p.error("invalid host or board")
         field = "host" if d["kind"] == "pi" else "board"
         devices[index] = {"name": name, "kind": d["kind"], "role": d.get("role"), field: target}
+        if d["kind"] == "esp32-lora" or d["kind"] in RADIO154:
+            if not isinstance(d.get("bridge"), str) or not re.fullmatch(label, d["bridge"]) or d["bridge"] in targets:
+                p.error("esp32-lora needs a distinct \"bridge\" board name")
+            devices[index]["bridge"] = d["bridge"]
+            targets.add(d["bridge"])
         if name in names or target in targets or type(d.get("role")) is not int or not 0 <= d["role"] < 2**64:
             p.error("expected unique devices and unsigned 64-bit roles")
         names.add(name)
         targets.add(target)
     if sum(d["kind"] == "esp32-ble" for d in devices) > 1:
         p.error("bridge selects a single fixed BLE advertisement name")
+    if sum(d["kind"] == "esp32-lora" for d in devices) > 1:
+        p.error("the LoRa bridge relays one device")
+    for k in RADIO154:
+        if sum(d["kind"] == k for d in devices) > 1:
+            p.error(f"one {k} device per run (its node relays one device)")
     return a, devices
 
 
@@ -113,10 +142,10 @@ def enroll(out, devices, a, port, meta, source):
            "--record", d["record"], "--role", str(d["role"]), "--secret", dev / "dev.secret")
         shutil.copy(owner / "owner.pub", dev)
         (dev / "cred_r.bin").write_bytes(bytes.fromhex(responder))
-        ip = "127.0.0.1" if kind == "esp32-ble" else a.gateway
+        ip = "127.0.0.1" if kind in ("esp32-ble", "esp32-lora", *RADIO154) else a.gateway
         (dev / "config.txt").write_text(f"gateway={ip}:{port}\nruns={a.runs}\nwarmup={a.warmup}\n"
                                         f"campaign={out.name}-{name}\n")
-        d["link"] = "ble" if kind == "esp32-ble" else "wifi"
+        d["link"] = {"esp32-ble": "ble", "esp32-lora": "lora", **{k: v["link"] for k, v in RADIO154.items()}}.get(kind, "wifi")
     sh(BIN, "policy", "--owner-key", key, "--role-list", role_list, "--out", gw / "gw.policy")
 
 
@@ -137,8 +166,20 @@ def prepare_pi(d, a, meta, source):
 
 
 def resolve_board(d, meta):
-    port = d["port"] = sh(sys.executable, "-I", BOARDS / "boards.py", "--port", d["board"])
     inventory = json.loads((BOARDS / "inventory.json").read_text())
+    if d["kind"] in RADIO154 and not any(row["name"] == d["board"] for row in inventory.values()):
+        # C6 boards added after the last inventory scan: USB serial from names.json, path by-id.
+        names = json.loads((BOARDS / "names.json").read_text())
+        mac = next(m for m, v in names.items() if v["name"] == d["board"])
+        b = mac.split(":")
+        serial = ":".join(b[:3] + b[5:]).upper()
+        d["by_id"] = f"/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_{serial}-if00"
+        port = d["port"] = os.path.realpath(d["by_id"])
+        if not os.path.exists(port):
+            raise RuntimeError(f"{d['board']} not connected")
+        meta.write(f"{d['name']} port={port} mac={mac} (by USB serial)\n")
+        return
+    port = d["port"] = sh(sys.executable, "-I", BOARDS / "boards.py", "--port", d["board"])
     mac = next(m for m, row in inventory.items() if row["name"] == d["board"]
                and os.path.realpath(row["by_id"]) == port)
     d["by_id"] = inventory[mac]["by_id"]
@@ -147,8 +188,11 @@ def resolve_board(d, meta):
 
 def prepare_board(d, meta):
     suffix = FIRMWARE[d["kind"]]
-    fw = ROOT / "esp32" / ("rust-login" + suffix)
-    if d["kind"] in CLASSIC:
+    r154 = RADIO154.get(d["kind"])
+    fw = ROOT / "esp32" / (r154["fw"] if r154 else "rust-login" + suffix)
+    if r154:
+        elf = fw / C6_TARGET / r154["elf"]
+    elif d["kind"] in CLASSIC:
         elf = fw / "target/xtensa-esp32-espidf/release/zk-ead3-esp32-login"
     else:
         elf = fw / "target/xtensa-esp32s3-espidf/release" / ("zk-ead3-esp32-login" + suffix)
@@ -161,8 +205,17 @@ def prepare_board(d, meta):
         raise RuntimeError(f"board moved before flash: {d['board']}")
     meta.write(f"{d['name']} elf_sha256={digest(elf)}\n")
     # Flash before another board of this kind can overwrite the ELF. Stay in bootloader.
-    extra = ["--partition-table", fw / "partitions.csv"] if suffix == "-tft" else []
-    sh("espflash", "flash", "--port", port, "--after", "no-reset", *extra, elf)
+    extra = ["--partition-table", fw / "partitions.csv"] if suffix == "-tft" or (r154 and r154.get("partitions")) else []
+    # Classic ESP32 devkits (CP210x auto-reset) sometimes miss the first connect: retry those (README in esp32/boards).
+    for attempt in range(3 if d["kind"] in CLASSIC else 1):
+        try:
+            sh("espflash", "flash", "--port", port, "--after", "no-reset", *extra, elf)
+            break
+        except sp.CalledProcessError as e:
+            meta.write(f"{d['name']} flash_attempt={attempt + 1} failed: {e.stderr.strip()[-200:]}\n")
+            if attempt == (2 if d["kind"] in CLASSIC else 0):
+                raise
+            time.sleep(2)
 
 
 def load(devices, when, meta):
@@ -186,7 +239,7 @@ def collect(d, a, port, barrier):
         (dev / "warmup_client.csv").write_text("".join(rows[:1+a.warmup]))
         (dev / "client.csv").write_text("".join(rows[:1] + rows[1+a.warmup:]))
         result.check_returncode()
-        return []
+        return ["# DONE (zkead connect exit 0)"]
 
     import serial
     sh("espflash", "reset", "--port", os.path.realpath(d["by_id"]), timeout=60)
@@ -208,7 +261,7 @@ def collect(d, a, port, barrier):
             if line.startswith("#") and "rssi_dbm=" in line:
                 rssi.append(line)
             if line == "# DONE":
-                return rssi
+                return rssi + [line]  # completion marker goes to metadata.txt as "<name> # DONE"
             if line.startswith("side,"):
                 started = True
             if started and line.startswith(("side,", "client,")):
@@ -244,6 +297,34 @@ def campaign(out, devices, a, port, meta):
             if server.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("gateway startup failed, see gateway/serve.log")
             time.sleep(.02)
+        for d in devices:
+            if d["kind"] != "esp32-lora":
+                continue
+            blog = gw / "lora_bridge.log"
+            err = stack.enter_context((gw / "lora_bridge.err").open("w"))
+            lb = sp.Popen([sys.executable, "-I", ROOT / "scripts/lora_bridge.py", "--port", d["bridge_port"],
+                           "--gateway", f"127.0.0.1:{port}", "--log", blog], stdout=sp.DEVNULL, stderr=err)
+            stack.callback(stop, lb)
+            deadline = time.monotonic() + 20
+            while not (blog.exists() and " ready" in blog.read_text()):
+                if lb.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("LoRa bridge not ready, see gateway/lora_bridge.log")
+                time.sleep(.2)
+        for d in devices:
+            r154 = RADIO154.get(d["kind"])
+            if not r154:
+                continue
+            blog = gw / f"{r154['link']}_bridge.log"
+            err = stack.enter_context((gw / f"{r154['link']}_bridge.err").open("w"))
+            rb = sp.Popen([sys.executable, "-I", ROOT / "scripts/radio154_bridge.py", "--port", d["bridge_port"],
+                           "--gateway", f"127.0.0.1:{port}", "--max-packet", str(r154["max_packet"]), "--log", blog],
+                          stdout=sp.DEVNULL, stderr=err)
+            stack.callback(stop, rb)
+            deadline = time.monotonic() + 90
+            while not (blog.exists() and " ready" in blog.read_text()):
+                if rb.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError(f"{r154['link']} node not ready, see gateway/{blog.name}")
+                time.sleep(.2)
         if any(d["kind"] == "esp32-ble" for d in devices):
             err = stack.enter_context((gw / "bridge.err").open("w"))
             bridge = sp.Popen([ROOT / ".venv-ble/bin/python", ROOT / "scripts/ble_bridge.py",
@@ -320,7 +401,8 @@ def main():
     a, devices = options()
     os.umask(0o077)
     BASE.mkdir(parents=True, exist_ok=True)
-    out = BASE / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    out = (a.out_dir.resolve() if a.out_dir else BASE) / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.mkdir()
     print(out, flush=True)
     with (out / "metadata.txt").open("w", buffering=1) as meta, ExitStack() as prep:
@@ -351,13 +433,41 @@ def main():
                 sys.exit("pyserial required")
         for d in boards:
             resolve_board(d, meta)
-        if len({d["port"] for d in boards}) != len(boards):
+            if d["kind"] in RADIO154:
+                # Node port by USB serial (C6 boards may be missing from inventory.json): run_154_campaign.port_of.
+                sys.path.insert(0, str(ROOT / "scripts"))
+                from run_154_campaign import port_of
+                r154 = RADIO154[d["kind"]]
+                d["bridge_port"] = port_of(d["bridge"])
+                d["node_elf"] = ROOT / "esp32" / r154["node"] / C6_TARGET / r154["node_elf"]
+                meta.write(f"{d['name']} node={d['bridge']} node_port={d['bridge_port']} node_elf_sha256={digest(d['node_elf'])} "
+                           f"radio154_bridge_py_sha256={digest(ROOT / 'scripts/radio154_bridge.py')}\n")
+            if d["kind"] == "esp32-lora":
+                d["bridge_port"] = sh(sys.executable, "-I", BOARDS / "boards.py", "--port", d["bridge"])
+                meta.write(f"{d['name']} bridge={d['bridge']} bridge_port={d['bridge_port']} "
+                           f"bridge_elf_sha256={digest(LORA_BRIDGE_ELF)} "
+                           f"lora_bridge_py_sha256={digest(ROOT / 'scripts/lora_bridge.py')}\n")
+        if len({d["port"] for d in boards} | {d["bridge_port"] for d in boards if "bridge_port" in d}) != \
+                len(boards) + sum("bridge_port" in d for d in boards):
             sys.exit("multiple boards resolve to the same serial port")
         for d in devices:
             if d["kind"] == "pi":
                 prepare_pi(d, a, meta, source)
         for d in boards:
             prepare_board(d, meta)
+            if d["kind"] == "esp32-lora":  # bridge firmware; runs at once, ready before the device resets
+                sh("espflash", "flash", "--port", d["bridge_port"], LORA_BRIDGE_ELF)
+            if d["kind"] in RADIO154:  # node firmware (forms the Thread/Zigbee network before the device resets)
+                pt = (["--partition-table", ROOT / "esp32" / RADIO154[d["kind"]]["node"] / "partitions.csv"]
+                      if RADIO154[d["kind"]].get("partitions") else [])
+                sh("espflash", "flash", "--port", d["bridge_port"], *pt, d["node_elf"])
+        if a.wait_load:
+            t0 = time.monotonic()
+            while os.getloadavg()[0] >= a.wait_load:
+                if time.monotonic() - t0 > 1800:
+                    sys.exit(f"gateway load stayed >= {a.wait_load} for 30 min; not starting")
+                time.sleep(15)
+            meta.write(f"gateway_load1_at_start={os.getloadavg()[0]:.2f} (waited for < {a.wait_load})\n")
         load(devices, "before", meta)
         prep.close()
         complete = campaign(out, devices, a, port, meta)

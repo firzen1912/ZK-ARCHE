@@ -55,6 +55,14 @@ FW_DIR_F = os.path.join(ROOT, "esp32/rust-login-feather")
 ELF_F = os.path.join(FW_DIR_F, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login")
 MAP_F = os.path.join(FW_DIR_F, "target/zk-ead3-esp32-login.map")
 BRIDGE_PY = os.path.join(ROOT, ".venv-ble/bin/python")
+# --transport lora: XIAO ESP32-S3 + header-stacked Wio-SX1262 login firmware, the LoRa bridge board's
+# firmware (built separately: cd esp32/rust-lora-bridge && cargo build --release) and its host script.
+# Campaigns go to results/lora_login/<session>/<campaign>/ (never results/login/).
+FW_DIR_LORA = os.path.join(ROOT, "esp32/rust-login-lora")
+ELF_LORA = os.path.join(FW_DIR_LORA, "target/xtensa-esp32s3-espidf/release/zk-ead3-esp32-login-lora")
+ELF_LORA_BRIDGE = os.path.join(ROOT, "esp32/rust-lora-bridge/target/xtensa-esp32s3-espidf/release/zk-ead3-lora-bridge")
+LORA_RADIO = ("sx1262 915.0MHz lora sf7 bw125 cr4/5 explicit_header crc=on preamble=8 sync=0x1424(private) "
+              "tx_power_dbm=10 tcxo=1.8V(dio3) rfswitch=dio2+rxen(gpio6)")
 ROLE = 2
 
 
@@ -134,7 +142,22 @@ def main():
                     help="esp32 with --chip esp32s3 only: feather = Adafruit ESP32-S3 Feather firmware (rust-login-feather)")
     ap.add_argument("--pq", action="store_true",
                     help="experimental ML-KEM-768 login (src/pq.rs): esp32 (XIAO, rust-login-pq), pi5 or pi3; needs --roles")
+    ap.add_argument("--transport", choices=["wifi", "lora"], default="wifi",
+                    help="esp32 (XIAO ESP32-S3) only: lora = login over LoRa (esp32/rust-login-lora) through the bridge "
+                         "board on --bridge-port and scripts/lora_bridge.py; results/lora_login/<session>/")
+    ap.add_argument("--session", default=datetime.datetime.now().strftime("%Y%m%d"),
+                    help="--transport lora: results/lora_login/<session>/ folder (default: today's date)")
+    ap.add_argument("--bridge-port", default="/dev/ttyACM2", help="--transport lora: serial port of the LoRa bridge board")
     a = ap.parse_args()
+    lora = a.transport == "lora"
+    if lora:
+        if a.device != "esp32" or a.chip != "esp32s3" or a.board != "xiao" or a.pq:
+            sys.exit("--transport lora is only supported with esp32 --chip esp32s3 --board xiao, without --pq")
+        if not os.path.exists(ELF_LORA_BRIDGE):
+            sys.exit("build the bridge firmware first: cd esp32/rust-lora-bridge && cargo build --release")
+        load1 = os.getloadavg()[0]
+        if load1 >= 1.5:
+            sys.exit(f"gateway 1-min load {load1:.2f} >= 1.5; wait until the host is quiet")
     classic = a.chip == "esp32"
     feather = a.board == "feather"
     if classic and a.device not in ("esp32", "esp32-ble"):
@@ -158,10 +181,14 @@ def main():
         fw_dir, elf, mapf = FW_DIR_F, ELF_F, MAP_F
     if a.pq and a.device == "esp32":
         fw_dir, elf, mapf = FW_DIR_PQ, ELF_PQ, MAP_PQ
+    if lora:
+        fw_dir, elf, mapf = FW_DIR_LORA, ELF_LORA, None
     runs = a.runs or (300 if ble else 100 if a.device == "esp32" else 1000)
     kind = f"roles{a.roles}" if a.roles else "plain"
     name = f"{a.device.replace('-', '')}{'classic' if classic else ''}{'feather' if feather else ''}{'pq' if a.pq else ''}_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    out = os.path.join(ROOT, "results/login", name)
+    if lora:
+        name = f"esp32lora_{kind}_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    out = os.path.join(ROOT, "results/lora_login", a.session, name) if lora else os.path.join(ROOT, "results/login", name)
     for d in ("owner", "gateway", "device"):
         os.makedirs(os.path.join(out, d))
     meta = [f"campaign={name}", f"device={a.device}", f"mode={'edhoc+policy+role+mlkem768' if a.pq else 'edhoc+policy+role' if a.roles else 'edhoc'}",
@@ -169,7 +196,7 @@ def main():
             f"gateway={GATEWAY_IP} host={socket.gethostname()} zkead_sha256={sha256(ZKEAD)}",
             f"sources_sha256={sources_sha()} (frozen snapshot used by the gateway and the Pi 5)",
             "snapshot_info=" + open(os.path.join(SNAP, "SNAPSHOT_INFO")).read().strip().replace("\n", " "),
-            "gateway_link=" + ("ble via laptop bridge (hci0, scripts/ble_bridge.py) to zkead serve on 127.0.0.1" if ble else "wifi (wlp3s0)"),
+            "gateway_link=" + ("lora via bridge board on " + a.bridge_port + " (esp32/rust-lora-bridge, scripts/lora_bridge.py) to zkead serve on 127.0.0.1" if lora else "ble via laptop bridge (hci0, scripts/ble_bridge.py) to zkead serve on 127.0.0.1" if ble else "wifi (wlp3s0)"),
             "server_rows_note=server.csv run 0..warmup-1 are the warm-up logins",
             "credentials=RFC 9529 test keys (public; measurement only)",
             "host_shared=yes (other heavy jobs running; see load averages)"]
@@ -180,6 +207,20 @@ def main():
     if a.pq:
         meta.append("pq=ml-kem-768 experimental login (src/pq.rs; gateway zkead serve --pq 1)"
                     + (", firmware esp32/rust-login-pq" if a.device == "esp32" else ", client zkead connect --pq 1"))
+    if lora:
+        macs = {}
+        for role, port in (("device", a.port), ("bridge", a.bridge_port)):
+            info = subprocess.run(["espflash", "board-info", "--port", port], text=True, capture_output=True).stdout
+            m = re.search(r"MAC address:\s*([0-9a-f:]{17})", info)
+            macs[role] = m.group(1) if m else "unknown"
+        meta += ["transport=lora", f"lora_radio={LORA_RADIO}",
+                 "lora_framing=packet=[0xA0|msg_index, login_seq]+EDHOC message (same length as the TCP frame) if <=253 bytes, else fragments [0xB0|msg_index, login_seq, k<<4|n]+chunk (<=252 B, 20 ms gap; esp32/lora-common/frag.rs, scripts/lora_bridge.py); no retransmission; device rx timeout 10 s",
+                 f"lora_bridge_py_sha256={sha256(os.path.join(ROOT, 'scripts/lora_bridge.py'))} lora_frag_rs_sha256={sha256(os.path.join(ROOT, 'esp32/lora-common/frag.rs'))}",
+                 f"device_port={a.port} device_mac={macs['device']} (xiao-s3-b expected d0:cf:13:26:f7:a4)",
+                 f"bridge_port={a.bridge_port} bridge_mac={macs['bridge']} (xiao-s3-a expected 10:b4:1d:e8:87:b8)",
+                 f"bridge_elf_sha256={sha256(ELF_LORA_BRIDGE)}",
+                 "client_csv_note=connect_us=device LoRa transmit time (message_1+message_3, SetTx->TxDone); rssi_dbm=packet RSSI of the last packet the device received (message_4 on success); per-login '# lora run=' lines below",
+                 f"gateway_load1_before={os.getloadavg()[0]:.2f}"]
     if feather:
         meta.append("board=feather (Adafruit ESP32-S3 Reverse TFT Feather, ESP32-S3FN4R2, 2 MB quad PSRAM; firmware esp32/rust-login-feather, Wi-Fi, screen unused)")
 
@@ -201,7 +242,7 @@ def main():
 
     port = free_port()
     total = a.warmup + runs
-    gw_ip = "127.0.0.1" if ble else GATEWAY_IP
+    gw_ip = "127.0.0.1" if ble or lora else GATEWAY_IP
     open(os.path.join(dev, "config.txt"), "w").write(
         f"gateway={gw_ip}:{port}\nruns={runs}\nwarmup={a.warmup}\ncampaign={name}\n")
 
@@ -219,7 +260,7 @@ def main():
         fw.append(f"elf_sha256={sha256(elf)}")
         fw.append(sh([f"xtensa-{a.chip}-elf-size", "-A", elf]))
         py = os.path.expanduser("~/.espressif/python_env/idf5.5_py3.12_env/bin/python")
-        for extra in ([], ["--archives"]):
+        for extra in ([], ["--archives"]) if mapf else ():
             r = subprocess.run([py, "-m", "esp_idf_size", "--target", a.chip, *extra, mapf], text=True, capture_output=True)
             fw.append(r.stdout + r.stderr)
         open(os.path.join(out, "firmware_size.txt"), "w").write("\n".join(fw) + "\n")
@@ -271,6 +312,21 @@ def main():
             "temp_after=$(vcgencmd measure_temp) uptime_after=$(uptime)'"]).strip())
     else:
         import serial  # pyserial
+        if lora:
+            # Bridge board first (flashed every campaign so its firmware is known), then the host bridge,
+            # which must be ready before the device sends its first message_1.
+            subprocess.run(["espflash", "flash", "--port", a.bridge_port, ELF_LORA_BRIDGE], check=True, capture_output=True)
+            blog = os.path.join(out, "gateway", "bridge.log")
+            bridge = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "scripts/lora_bridge.py"), "--port", a.bridge_port,
+                                       "--gateway", f"127.0.0.1:{port}", "--log", blog],
+                                      stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "gateway", "bridge.err"), "w"))
+            t_ready = time.time()
+            while not (os.path.exists(blog) and " ready" in open(blog).read()):
+                if time.time() - t_ready > 20 or bridge.poll() is not None:
+                    serve.terminate()
+                    bridge.kill()
+                    sys.exit("LoRa bridge not ready; see gateway/bridge.log and bridge.err")
+                time.sleep(0.2)
         subprocess.run(["espflash", "flash", "--port", a.port, elf], check=True, capture_output=True)
         if ble:
             # After flashing, so the bridge never connects to the previous firmware (a flash reset drops it).
